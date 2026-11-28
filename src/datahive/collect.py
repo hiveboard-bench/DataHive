@@ -125,7 +125,9 @@ class CollectClient:
                 raise CollectError("Timed out waiting for a task from the browser.")
             time.sleep(self.poll_s)
 
-    def new_writer(self, task: dict, *, episode_id: str | None = None, profile=None, policy: str | None = None):
+    def new_writer(self, task: dict, *, episode_id: str | None = None, profile=None, policy: str | None = None,
+                   task_variant: str | None = None, task_variant_notes: str | None = None,
+                   measurement_context: dict | None = None):
         from datahive.episode import EpisodeWriter
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
@@ -133,6 +135,7 @@ class CollectClient:
             self.samples_root, task["session_id"], episode_id or f"t{task['trial_id']}_{stamp}",
             trial_id=str(task["trial_id"]), task_ids=[task["attachment_id"]], lab_id=task["lab_id"],
             profile=profile, policy=policy, collection_mode="automatic",
+            task_variant=task_variant, task_variant_notes=task_variant_notes, measurement_context=measurement_context,
         )
 
     def finish(self, writer, *, wait_for_annotation: bool = True, timeout_s: float | None = None) -> bool:

@@ -72,7 +72,7 @@ def validate_episode(samples_root: Path, episode_id: str, *, update_index: bool 
         )
     else:
         composed = is_composed_assembly(row.get("attachment_id", ""), samples_root)
-        context = {} if composed is None else {"composed_assembly": composed}
+        context = {} if composed is None or header.task_variant == "other" else {"composed_assembly": composed}
         if composed is None:
             warnings.append(
                 f"attachment_id '{row.get('attachment_id')}' is not in the "

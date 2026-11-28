@@ -65,7 +65,7 @@ def annotate_episode(
 
     attachment_id = data.get("attachment_id")
     composed = is_composed_assembly(attachment_id or "", samples_root)
-    context = {} if composed is None else {"composed_assembly": composed}
+    context = {} if composed is None or header.task_variant == "other" else {"composed_assembly": composed}
 
     try:
         annotation = TrialAnnotation.model_validate(data, context=context)

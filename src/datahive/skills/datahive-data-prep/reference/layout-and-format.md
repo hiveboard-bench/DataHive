@@ -30,10 +30,13 @@ samples/
 
 ## How many trials, and what each one is
 
-- 5 trials on each of the 13 tasks = 65 trials. Runner shuffles them by default so conditions
+- A full benchmark evaluation has 5 trials on each of the 13 tasks = 65 trials. Runner shuffles them by default so conditions
   interleave. One episode = one trial = one attempt at one task.
 - Record the whole attempt from before motion starts until success, failure or timeout. Each
-  task has a timeout (see `annotation.md`); an episode must last **1 s to 600 s**.
+  standard task has a timeout (see `annotation.md`); an episode must last **1 s to 600 s**.
+- Characterization studies and dataset contributions may contain other numbers of episodes.
+  Label altered protocols `other`. Annotate their documented target, without applying the
+  standard task's stages or timeout. Do not include them in standard benchmark comparisons.
 
 ## The `.h5` file
 
@@ -51,6 +54,15 @@ JSON. Native scalars otherwise. Required for validation:
 - `low_level.mode` (`stock`|`custom`) and a non-empty `cameras` list
 - the rest is a snapshot of `robot_profile.yaml` (see `robot-profile.md`), plus
   `collection_mode` (`manual` | `automatic` | none) and `policy`
+- `task_variant`: `standard` (the attachment's own start state and success criterion) or
+  `other` (the trial deviates from it, for example a part started already engaged or a partial
+  turn); `other` requires `task_variant_notes` describing the initial state, target, success
+  criterion and timeout. Older episodes have none, read as
+  **unspecified**. Verify their protocol before using them as standard benchmark results. Set it with `EpisodeWriter(..., task_variant="other", task_variant_notes="...")`.
+
+- `measurement_context`: optional JSON object for per-episode specimen IDs, condition, ring
+  dimensions, tare information and motion intervals. Keys are experiment-defined. Preserve it
+  during conversion. Join `task_variant` and this context to trial rows before comparisons.
 
 ### `/observations/robot_states` — robot state, at least 100 Hz
 
@@ -62,9 +74,13 @@ JSON. Native scalars otherwise. Required for validation:
 | `joint_torque_or_current` | `(n_joints,)` | optional |
 | `ee_pose` | e.g. `(7,)` | position (m) + orientation in `robot_state_orientation_representation` |
 | `ee_state` | e.g. `(1,)` | gripper opening/state |
+| `ee_wrench` | `(6,)` | optional; `[fx, fy, fz, tx, ty, tz]` in N and N·m, sensor/estimator output with declared filtering. Requires `force_torque_sensor` (type, axes, moment origin, sign) |
 
 Each dataset carries a `provenance` attr: `measured` (default) or `estimated` (interpolated,
-filtered, or computed rather than read from a sensor). Be honest about it.
+filtered, or computed). For `ee_wrench`, explicitly use `measured` for `wrist_ft` and
+`estimated` for `joint_torque_estimate`. Declare native and additional filtering separately
+in the sensor metadata. Supply one finite six-vector on every state row or omit the stream
+for the whole episode. Do not fill missing wrench readings with zero.
 
 ### `/actions` — what was sent to the robot
 
@@ -131,9 +147,9 @@ with EpisodeWriter(samples, session_id, episode_id, trial_id="7",
 Conversion checklist:
 
 1. Timestamps to monotonic **seconds** (not ms/ns), starting anywhere, strictly increasing.
-2. Resample so state and commands share ticks, at >= 100 Hz. If the source is slower than
-   100 Hz it cannot be submitted; interpolating up must be declared `estimated` and the user
-   should know that is a judgement call.
+2. Align states and commands using the source clocks. Document synchronization, resampling
+   and native rates. Duplicating slow sensor readings does not create a 100 Hz measurement.
+   Retain original wrench timestamps with the source data when alignment is needed.
 3. Units: joints in rad, rad/s, N*m; `ee_pose` position in metres. Convert, do not relabel.
 4. Video: transcode to a matching resolution/fps across cameras and trim/pad so duration
    matches the state stream (`ffmpeg -i in.mp4 -vf scale=640:480 -r 30 -c:v libx264 out.mp4`).

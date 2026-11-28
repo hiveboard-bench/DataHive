@@ -19,7 +19,7 @@ Before writing code, ask the user (one message, not a quiz):
 ## The three blanks
 
 ```python
-def read_state():   # -> dict with joint_position, joint_velocity, joint_torque_or_current, ee_pose, ee_state
+def read_state():   # -> dict with joint_position, joint_velocity, joint_torque_or_current, ee_pose, ee_state, ee_wrench (optional)
     ...
 def send_command(): # apply the next action; return the action vector you sent (target)
     ...
@@ -75,7 +75,13 @@ Notes:
   converted to seconds). `EpisodeWriter` stores it as given; start at 0 or wall-clock, either is
   fine, but never mix clocks.
 - **`state` keys** map straight to `append_proprioception`: `joint_position`, `joint_velocity`,
-  `joint_torque_or_current`, `ee_pose`, `ee_state` (any may be omitted, `timestamp` is required).
+  `joint_torque_or_current`, `ee_pose`, `ee_state`, `ee_wrench` (any may be omitted, `timestamp`
+  is required). Record `ee_wrench` only if the rig has a force-torque sensor or a wrench estimate,
+  and describe it in the profile's `force_torque_sensor` block. For this field, add
+  `prov["ee_wrench"] = "measured"` for a wrist sensor or `"estimated"` for a joint-torque-based
+  estimate. Supply a finite `[fx, fy, fz, tx, ty, tz]` vector in N and N*m on every state tick.
+  Declare axes, moment origin, sign, transforms, native output rate and filtering. Do not
+  substitute zeros for missing readings or infer a frame from an API name.
   `joint_position` width must equal the profile's joint count.
 - **`provenance`** is keyed by field: `measured` (from a sensor) or `estimated` (interpolated,
   filtered, numerically differentiated).
@@ -134,6 +140,11 @@ browser cannot stop your loop mid-trial (only abort between states).
 - `robot.new_writer(task, episode_id=None, profile=None, policy=None)`: default episode id is
   `t<trial_id>_<UTC timestamp>` (e.g. `t2_20260920T164951`), unlike manual mode's
   `<session_id>_t<trial_id>`; pass `episode_id=` to choose your own. Override `profile` only for a different rig.
+- `new_writer` also accepts `task_variant`, `task_variant_notes` and `measurement_context`.
+  Use `other` and describe the target and timeout for altered start states or motions.
+  Keep specimen IDs, ring dimensions, tare and motion intervals in `measurement_context`.
+  Follow the agreed variant timeout in the robot loop. The browser timer retains the standard
+  task timeout. See the [force–torque guide](https://github.com/hiveboard-bench/DataHive/blob/main/docs/force-torque.md).
 - `wait_for_task(timeout_s=...)` raises `CollectError` if nobody sends a trial; catch it to
   loop with a heartbeat.
 - `finish(writer, wait_for_annotation=False)` hands over without blocking, so the script can

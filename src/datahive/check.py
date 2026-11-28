@@ -120,7 +120,7 @@ def check_episode(samples_root: Path, episode_id: str) -> dict[str, Any]:
                         problems.append(f"Invalid duration: {duration:.3f}s (timestamps not increasing).")
                     
                     diffs = np.diff(ts)
-                    negative_diffs = np.sum(diffs < 0)
+                    negative_diffs = np.sum(diffs <= 0)
                     if negative_diffs > 0:
                         problems.append(f"Timestamps are not monotonically increasing ({negative_diffs} non-positive step(s)).")
 

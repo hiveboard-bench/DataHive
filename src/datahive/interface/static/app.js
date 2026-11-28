@@ -922,6 +922,7 @@ function renderOverview(data) {
     ["episode_id", header.episode_id], ["session_id", header.session_id],
     ["trial_id", header.trial_id], ["lab_id", header.lab_id],
     ["platform_id", header.platform_id], ["task_ids", (header.task_ids || []).join(", ") || "–"],
+    ["task_variant", header.task_variant || "unspecified (legacy/upload)"], ["task_variant_notes", header.task_variant_notes || "–"],
     ["created_at", header.created_at], ["datahive_version", header.datahive_version],
   ];
 
@@ -936,6 +937,8 @@ function renderOverview(data) {
     ["camera_names", (header.cameras || []).map((c) => c.name).join(", ") || "–"],
     ...flattenKV(header.units_and_frames, "units_and_frames"),
     ...flattenKV(header.board_fabrication, "board_fabrication"),
+    ...flattenKV(header.force_torque_sensor, "force_torque_sensor"),
+    ...flattenKV(header.measurement_context, "measurement_context"),
   ];
 
   const other = [
@@ -1025,7 +1028,9 @@ async function selectEpisode(episodeId) {
   const outcome = ann.outcome || "";
   const attachmentId = ann.attachment_id || "";
   const info = attachments[attachmentId];
-  const composed = isComposedTask(info, attachmentId);
+  const otherVariant = data.header.task_variant === "other";
+  const taskGoal = otherVariant ? data.header.task_variant_notes : (info ? (info.success || info.name) : "");
+  const composed = !otherVariant && isComposedTask(info, attachmentId);
   const stats = data.stats || {};
   const statusClass = (data.index && data.index.status || "").split(" ")[0];
 
@@ -1043,6 +1048,7 @@ async function selectEpisode(episodeId) {
       <span class="badge badge-lg ${statusClass}">${data.index ? humanize(data.index.status) : ""}</span>
     </div>
 
+    ${otherVariant ? '<div class="incomplete-banner">Protocol variant. Annotate the goal described below. Do not include this result in standard benchmark comparisons.</div>' : ""}
     ${(data.missing || []).length ? `<div class="incomplete-banner"><span><b>Incomplete episode.</b> Missing: ${data.missing.map(escapeHtml).join(", ")}.</span>
       <button type="button" id="addFilesBtn" data-episode="${escapeHtml(data.header.episode_id)}" data-session="${escapeHtml(data.header.session_id)}" data-trial="${escapeHtml(data.header.trial_id)}">Add files</button></div>` : ""}
     <div class="stat-row">
@@ -1119,11 +1125,11 @@ async function selectEpisode(episodeId) {
 
       <div class="pane annotate-pane">
       <h3>Annotate</h3>
-      <div class="task-instruction-card" id="taskInstructionCard" style="${info && (info.success || info.name) ? "" : "display:none"}">
+      <div class="task-instruction-card" id="taskInstructionCard" style="${taskGoal ? "" : "display:none"}">
         <div class="task-instruction-header">
           <svg class="target-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg>
-          <strong>Task goal:</strong>
-          <span id="taskInstructionText">${escapeHtml(info ? (info.success || info.name) : "")}</span>
+          <strong>${otherVariant ? "Nonstandard task goal:" : "Task goal:"}</strong>
+          <span id="taskInstructionText">${escapeHtml(taskGoal)}</span>
         </div>
       </div>
       <select id="copyPrevSelect" class="copy-prev-select" title="Copy from a previous annotation" ${previousAnnotations.length ? "" : "disabled"}>
@@ -1186,7 +1192,7 @@ async function selectEpisode(episodeId) {
                 ${segmentedControlHtml("strategy", STRATEGIES, ann.strategy, STRATEGY_MEANINGS)}
               </label>
               <label id="stageField" class="full" style="${composed ? "" : "display:none"}">${fieldLabel("Last completed stage")}
-                <div id="stageFieldBody">${stageFieldHtml(info, ann.stage_reached, outcome, ann.attachment_id)}</div>
+                <div id="stageFieldBody">${otherVariant ? '<input name="stage_reached" type="hidden" value="">' : stageFieldHtml(info, ann.stage_reached, outcome, ann.attachment_id)}</div>
               </label>
             </div>
             <hr class="field-divider">
@@ -1346,7 +1352,7 @@ async function selectEpisode(episodeId) {
     updateFailureCauseDetailVisibility();
 
     const currentTask = (attachments && form.attachment_id) ? (attachments[form.attachment_id.value] || info) : info;
-    const isComposed = isComposedTask(currentTask, form.attachment_id ? form.attachment_id.value : null);
+    const isComposed = !otherVariant && isComposedTask(currentTask, form.attachment_id ? form.attachment_id.value : null);
     const stages = getTaskStages(currentTask, form.attachment_id ? form.attachment_id.value : null);
     if (isComposed && form.elements.stage_reached) {
       if (isSuccess && stages && stages.length) {
@@ -1363,17 +1369,17 @@ async function selectEpisode(episodeId) {
   function applyTaskSelection(taskId) {
     form.attachment_id.value = taskId;
     const a = attachments[taskId];
-    const isComposed = isComposedTask(a, taskId);
+    const isComposed = !otherVariant && isComposedTask(a, taskId);
     document.getElementById("taskPickerBtn").innerHTML = taskChipHtml(a, taskId);
     const stageFieldEl = document.getElementById("stageField");
     if (stageFieldEl) stageFieldEl.style.display = isComposed ? "" : "none";
     const currentOutcome = form.outcome ? form.outcome.value : "";
-    document.getElementById("stageFieldBody").innerHTML = stageFieldHtml(a, null, currentOutcome, taskId);
+    document.getElementById("stageFieldBody").innerHTML = otherVariant ? '<input name="stage_reached" type="hidden" value="">' : stageFieldHtml(a, null, currentOutcome, taskId);
 
     const taskCard = document.getElementById("taskInstructionCard");
     const taskText = document.getElementById("taskInstructionText");
     if (taskCard && taskText) {
-      const goal = a ? (a.success || a.name) : "";
+      const goal = otherVariant ? data.header.task_variant_notes : (a ? (a.success || a.name) : "");
       taskText.textContent = goal;
       taskCard.style.display = goal ? "" : "none";
     }
@@ -1534,7 +1540,7 @@ async function selectEpisode(episodeId) {
       }
 
       const currentTask = (attachments && form.attachment_id) ? (attachments[form.attachment_id.value] || info) : info;
-      const isComposed = isComposedTask(currentTask, form.attachment_id ? form.attachment_id.value : null);
+      const isComposed = !otherVariant && isComposedTask(currentTask, form.attachment_id ? form.attachment_id.value : null);
       const payload = collectAnnotationPayload();
 
       if (isComposed) {
@@ -1737,6 +1743,23 @@ function orientationSelectHtml(name, current) {
 }
 
 const YES_NO = ["yes", "no"];
+
+// Optional force-torque sensor block (only needed when episodes record ee_wrench).
+const FTS_OPTIONS = {
+  type: { wrist_ft: "Wrist force-torque sensor", joint_torque_estimate: "Estimate from joint torques" },
+  frame: { tcp: "Tool centre point", flange: "Flange", sensor: "Sensor", base: "Robot base", stiffness: "Stiffness frame", custom: "Custom" },
+  reference_point: { tcp: "Tool centre point", flange: "Flange", sensor: "Sensor origin", base: "Robot base origin", stiffness: "Stiffness frame origin", custom: "Custom" },
+  gravity_compensated: { true: "Yes", false: "No" },
+  sign_convention: { environment_on_robot: "Environment acting on robot", robot_on_environment: "Robot acting on environment" },
+};
+
+function plainSelectHtml(name, options, current) {
+  const cur = current === true ? "true" : current === false ? "false" : (current || "");
+  const known = !cur || cur in options;
+  return `<select name="${name}"><option value="">— not set —</option>
+    ${Object.entries(options).map(([v, label]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`).join("")}
+    ${known ? "" : `<option value="${escapeHtml(cur)}" selected>${escapeHtml(cur)} (invalid)</option>`}</select>`;
+}
 function boolToYesNo(v) { return v === true ? "yes" : v === false ? "no" : ""; }
 
 function profileGroupTitle(title, hint) {
@@ -1881,6 +1904,7 @@ function renderProfileForm(profile, problems, exists) {
   const ll = profile.low_level || {};
   const cams = profile.cameras || [];
   const bf = profile.board_fabrication || {};
+  const fts = profile.force_torque_sensor || {};
 
   const problemsHtml = problems.length
     ? `<div class="problem-banner"><ul class="problem-list">${problems.map((p) => `<li>${p}</li>`).join("")}</ul></div>`
@@ -1999,8 +2023,19 @@ function renderProfileForm(profile, problems, exists) {
             <textarea name="board_fabrication.post_processing" placeholder="Sanding, lubrication, dimensional adjustments, or None">${escapeHtml(bf.post_processing || "")}</textarea>
           </label>
           <label class="full">Calibration notes
-            <input name="board_fabrication.calibration_notes" value="${escapeHtml(bf.calibration_notes || "")}" placeholder="Relevant calibration or setup changes">
+            <input name="board_fabrication.calibration_notes" value="${escapeHtml(bf.calibration_notes || "")}" placeholder="Calibration or setup changes, caliper readings of parts, board position in the robot base frame">
           </label>
+        </div>`)}
+      ${profileCard(IC_GAIN, "Force-torque sensor", REC, "Only if your episodes record ee_wrench: how to read the six wrench values", `
+        <div class="field-grid">
+          <label>Sensor type ${plainSelectHtml("force_torque_sensor.type", FTS_OPTIONS.type, fts.type)}</label>
+          <label>Model <input name="force_torque_sensor.model" value="${escapeHtml(fts.model || "")}" placeholder="e.g. ATI Mini45, UR built-in"></label>
+          <label>Wrench frame ${plainSelectHtml("force_torque_sensor.frame", FTS_OPTIONS.frame, fts.frame)}</label>
+          <label>Torques taken about ${plainSelectHtml("force_torque_sensor.reference_point", FTS_OPTIONS.reference_point, fts.reference_point)}</label>
+          <label>Wrench sign ${plainSelectHtml("force_torque_sensor.sign_convention", FTS_OPTIONS.sign_convention, fts.sign_convention)}</label>
+          <label>Native output rate (Hz) <input name="force_torque_sensor.sample_rate_hz" type="number" min="0" step="any" value="${escapeHtml(fts.sample_rate_hz ?? "")}"></label>
+          ${["source", "frame_description", "filtering", "calibration"].map((key) => `<label class="full">${escapeHtml(key.replaceAll("_", " "))}<textarea name="force_torque_sensor.${key}">${escapeHtml(fts[key] || "")}</textarea></label>`).join("")}
+          <label>Tool weight removed ${plainSelectHtml("force_torque_sensor.gravity_compensated", FTS_OPTIONS.gravity_compensated, fts.gravity_compensated)}</label>
         </div>`)}
 
       <div class="actions profile-actions">
@@ -2048,7 +2083,7 @@ function renderProfileForm(profile, problems, exists) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const payload = { manipulator: {}, end_effector: {}, low_level: {}, board_fabrication: {} };
+    const payload = { manipulator: {}, end_effector: {}, low_level: {}, board_fabrication: {}, force_torque_sensor: {} };
     for (const [key, value] of fd.entries()) {
       if (key === "action_space" || key === "base_action" || key === "gains_controller" || key === "is_biarm" || key === "uses_mobile_base") continue;
       if (key.includes(".")) {

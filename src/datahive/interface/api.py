@@ -109,6 +109,7 @@ class ProfilePayload(BaseModel):
     board_mounting: Optional[str] = None
     hiveboard_version: Optional[str] = None
     board_fabrication: dict = {}
+    force_torque_sensor: dict = {}
     units_and_frames: dict = {}
     platform_id: Optional[str] = None
     robot_name: Optional[str] = None
@@ -629,7 +630,8 @@ def build_router(samples_root: Path) -> APIRouter:
                         shutil.copyfileobj(value.file, out)
                     videos[cam] = path
             try:
-                return runner.add_episode_files(samples_root, session_id, trial_id, h5_path, videos, partial=partial, allow_empty=empty, timer_s=timer_s)
+                return runner.add_episode_files(samples_root, session_id, trial_id, h5_path, videos, partial=partial, allow_empty=empty, timer_s=timer_s,
+                                                task_variant=form.get("task_variant"), task_variant_notes=form.get("task_variant_notes"))
             except runner.SessionNotFound as e:
                 raise HTTPException(404, str(e))
             except DatahiveError as e:

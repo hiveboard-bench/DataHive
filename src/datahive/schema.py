@@ -50,6 +50,19 @@ class Strategy(StrEnum):
     non_prehensile = "non_prehensile"
 
 
+class TaskVariant(StrEnum):
+    """How an episode relates to the official HiveBoard task definition.
+
+    standard: the attachment's own start state and success criterion (attachments.yaml).
+    other: the trial deviates from it (for example a part started already engaged, a
+    partial turn, or a nonstandard friction-ring setting); describe how in task_variant_notes.
+    Episodes recorded before this field existed carry None (unspecified).
+    """
+
+    standard = "standard"
+    other = "other"
+
+
 class FailureSeverity(StrEnum):
     minor = "minor"
     moderate = "moderate"
@@ -250,6 +263,10 @@ class EpisodeHeader(BaseModel):
     intrinsic_calibration_matrix: dict[str, Any] = Field(default_factory=dict)
     extrinsic_calibration_matrix: dict[str, Any] = Field(default_factory=dict)
     collection_mode: Optional[str] = None
+    task_variant: Optional[TaskVariant] = None
+    task_variant_notes: Optional[str] = None
+    force_torque_sensor: dict[str, Any] = Field(default_factory=dict)
+    measurement_context: dict[str, Any] = Field(default_factory=dict)
     manual_timer_s: Optional[float] = None
     cameras: list[dict[str, Any]] = Field(default_factory=list)
     units_and_frames: dict[str, Any] = Field(default_factory=dict)
@@ -257,3 +274,21 @@ class EpisodeHeader(BaseModel):
     created_at: datetime
     schema_version: str = EPISODE_SCHEMA_LEGACY
     datahive_version: str = "0.1.7"
+
+    @model_validator(mode="after")
+    def _task_variant_rules(self):
+        import json
+        from datahive.profile import force_torque_sensor_problems
+
+        problems = force_torque_sensor_problems(self.force_torque_sensor)
+        if problems:
+            raise ValueError("; ".join(problems))
+        self.force_torque_sensor = {k: v for k, v in self.force_torque_sensor.items() if v not in (None, "")}
+        # Free-form experiment metadata must survive a JSON/HDF5 round trip.
+        json.dumps(self.measurement_context, allow_nan=False)
+        if self.task_variant == TaskVariant.other and not str(self.task_variant_notes or "").strip():
+            raise ValueError(
+                "task_variant_notes is required when task_variant='other' "
+                "(describe how the trial differs from the standard task)"
+            )
+        return self

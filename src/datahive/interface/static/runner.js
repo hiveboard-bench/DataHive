@@ -100,9 +100,30 @@ function epQuery(partial, empty, timerS) {
   return q.length ? `?${q.join("&")}` : "";
 }
 
-async function epSend(sessionId, trialId, files, partial, empty = false, timerS = null) {
+function epVariantHtml(state) {
+  return `<div class="field-grid">
+    <label>Task definition<select data-task-variant ${state.busy ? "disabled" : ""}>
+      <option value="" ${!state.taskVariant ? "selected" : ""}>Keep recording metadata / unspecified</option>
+      <option value="standard" ${state.taskVariant === "standard" ? "selected" : ""}>Standard benchmark task</option>
+      <option value="other" ${state.taskVariant === "other" ? "selected" : ""}>Other (describe the changes)</option>
+    </select></label>
+    <label>Task changes<textarea data-task-variant-notes ${state.busy ? "disabled" : ""} placeholder="Initial state, motion target, success criterion, and timeout">${escapeHtml(state.taskVariantNotes || "")}</textarea></label>
+  </div>`;
+}
+function epWireVariant(root, state) {
+  root.querySelector("[data-task-variant]").onchange = (e) => { state.taskVariant = e.target.value; };
+  root.querySelector("[data-task-variant-notes]").oninput = (e) => { state.taskVariantNotes = e.target.value; };
+}
+
+async function epSend(sessionId, trialId, files, partial, empty = false, timerS = null, variant = {}) {
   const fd = new FormData();
   Object.entries(files).forEach(([key, file]) => fd.append(key, file));
+  if (variant.taskVariant) {
+    fd.append("task_variant", variant.taskVariant);
+    fd.append("task_variant_notes", variant.taskVariantNotes || "");
+  } else if (variant.taskVariantNotes) {
+    throw new Error("Select a task definition when entering task changes.");
+  }
   const res = await fetch(`/api/runner/sessions/${encodeURIComponent(sessionId)}/trials/${encodeURIComponent(trialId)}/episode${epQuery(partial, empty, timerS)}`, { method: "POST", body: fd });
   const body = await res.json();
   if (!res.ok) throw new Error(body.detail || "Upload failed");
@@ -621,6 +642,7 @@ function rnUploadHtml() {
     <p class="rn-muted" style="margin-top:0">Upload the HDF5 file <b>and one video for every camera</b> in the robot profile (${rn.cameras.length ? rn.cameras.map(escapeHtml).join(", ") : "none defined"}). When it is uploaded you go straight to <b>Annotate</b> to annotate this episode.</p>
     ${noCams ? `<div class="rn-alert">The robot profile has no cameras. Add them in <b>Robot Profile</b> first.</div>` : ""}
     <div class="rn-uploads">${epRowsHtml(items, u.files, u.busy)}</div>
+    ${epVariantHtml(u)}
     ${problems}
     <div class="rn-form-actions">
       <span class="rn-later"><button type="button" id="rnLater">Do it later</button>
@@ -760,7 +782,7 @@ async function rnUploadEpisode() {
   const u = rn.upload;
   u.busy = true; u.result = null; rnRender();
   try {
-    const body = await epSend(rn.session.session_id, rn.entry.trial_id, u.files, false, false, rnTimerSeconds());
+    const body = await epSend(rn.session.session_id, rn.entry.trial_id, u.files, false, false, rnTimerSeconds(), u);
     u.result = body;
     if (body.valid) {
       await rnRefreshSession();
@@ -781,6 +803,7 @@ async function rnUploadEpisode() {
 function rnWireUpload() {
   const card = document.getElementById("rnUploadCard");
   if (!card) return;
+  epWireVariant(card, rn.upload);
   epWireRows(card, rn.upload.files, () => { rn.upload.result = null; rnRender(); });
   const btn = document.getElementById("rnUploadBtn");
   if (btn) btn.onclick = rnUploadEpisode;
@@ -1057,6 +1080,7 @@ function epDialogHtml() {
           <label>Trial<select id="epTrial">${opts.map((o) => `<option value="${o.id}" ${o.id === ep.trialId ? "selected" : ""}>${escapeHtml(o.label)}</option>`).join("")}</select></label>
         </div>`}
         <div class="rn-uploads">${epRowsHtml(items, ep.files, ep.busy, ep.existing)}</div>
+        ${epVariantHtml(ep)}
         ${ep.error ? `<p class="view-error">${escapeHtml(ep.error)}</p>` : ""}
         ${result}
         <div class="rn-form-actions"><button type="button" id="epCancel">${r ? "Close" : "Cancel"}</button>
@@ -1069,6 +1093,7 @@ function epDialogHtml() {
 // Which files the episode of the chosen trial already has, so the rows can show "Added".
 async function epLoadExisting() {
   ep.existing = {};
+  ep.taskVariant = ""; ep.taskVariantNotes = "";
   const s = ep.sessions.find((x) => x.session_id === ep.sessionId);
   const entry = s && s.plan.find((p) => p.trial_id === ep.trialId);
   const id = ep.fixed ? ep.fixed.episode_id : (entry && entry.episode && entry.episode.episode_id);
@@ -1089,6 +1114,7 @@ function epRender() {
   document.getElementById("epClose").onclick = epCloseDialog;
   document.getElementById("epCancel").onclick = epCloseDialog;
   modal.addEventListener("mousedown", (e) => { if (e.target === modal) epCloseDialog(); });
+  epWireVariant(modal, ep);
   epWireRows(modal, ep.files, () => { ep.result = null; ep.error = ""; epRender(); });
   const sel = document.getElementById("epSession");
   if (sel) sel.onchange = async () => { ep.sessionId = sel.value; ep.trialId = ""; ep.files = {}; epTrialOptions(); const o = epTrialOptions(); ep.trialId = o.length ? o[0].id : ""; await epLoadExisting(); epRender(); };
@@ -1104,7 +1130,7 @@ async function epSubmit() {
     const tid = ep.fixed ? ep.fixed.trial_id : ep.trialId;
     const labels = Object.fromEntries(epUploadItems(ep.cameras).map((i) => [i.key, i.label]));
     const summary = Object.keys(ep.files).map((k) => `${labels[k] || k} ${ep.existing[k] ? "replaced" : "added"}`).join(", ");
-    const body = await epSend(sid, tid, ep.files, true);
+    const body = await epSend(sid, tid, ep.files, true, false, null, ep);
     ep.busy = false;
     epCloseDialog();
     showToast(body.incomplete ? `${summary}. The episode is still incomplete: missing ${body.missing.join(", ")}.` : `${summary}. The episode is complete.`,

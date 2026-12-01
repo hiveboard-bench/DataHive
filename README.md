@@ -56,6 +56,18 @@ while True:
 
 Trials are saved as rows of `samples/<session_id>/trials_<session_id>.csv`; all times are stored in UTC.
 
+## Optional force–torque data
+
+Record a six-axis end-effector wrench with robot states, actions and camera recordings to
+study mechanism resistance and variation between printed parts. DataHive supports wrist
+force–torque sensors and wrench estimates from joint torques, with explicit source, frame,
+moment-origin and sign metadata. Per-episode measurement context identifies specimens,
+friction rings and experimental conditions.
+
+See [Force–torque recording and part variability](docs/force-torque.md) for the recording
+API, a suggested measurement protocol and the limits of cross-laboratory comparisons.
+Trials with altered initial states or motion targets must be labelled as protocol variants.
+
 ## Example: a full robot integration
 
 [**fr3_datahive**](https://github.com/hiveboard-bench/fr3_datahive) collects DataHive episodes

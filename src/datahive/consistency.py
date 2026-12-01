@@ -75,6 +75,10 @@ def _metadata(header: EpisodeHeader, row: dict | None, problems: list[str], warn
         )
     elif header.schema_version == EPISODE_SCHEMA_LEGACY:
         warnings.append("Episode file predates schema versioning (datahive_episode_v0).")
+    if header.task_variant == "other":
+        warnings.append("Nonstandard task variant: assess the target in task_variant_notes. Exclude from standard benchmark comparisons.")
+    elif header.task_variant is None:
+        warnings.append("Task variant is unspecified. Verify the recorded protocol before including this episode in standard benchmark comparisons.")
     if row is not None:
         if not (row.get("operator_name") or "").strip():
             problems.append("operator_name is required (who ran the trial).")
@@ -176,6 +180,8 @@ def _trajectories(h5_path: Path, header: EpisodeHeader, problems: list[str]) -> 
                 if canonical == "robot_states" and "timestamp" in grp and grp["timestamp"].shape[0] >= 2:
                     ts = np.asarray(grp["timestamp"][:]).reshape(-1)
                     duration = float(ts[-1] - ts[0])
+                    if np.any(np.diff(ts) <= 0):
+                        problems.append("Robot-state timestamps must be strictly increasing.")
                     joints = header.manipulator.get("joint_names") or []
                     jp = grp.get("joint_position")
                     if jp is not None and joints and jp.shape[-1] != len(joints):
@@ -183,6 +189,17 @@ def _trajectories(h5_path: Path, header: EpisodeHeader, problems: list[str]) -> 
                             f"joint_position has {jp.shape[-1]} DOF but the header lists "
                             f"{len(joints)} joint names."
                         )
+                if canonical == "robot_states" and "ee_wrench" in grp:
+                    wrench = grp["ee_wrench"]
+                    if wrench.ndim != 2 or wrench.shape[1] != 6:
+                        problems.append("ee_wrench must have shape (N, 6): fx, fy, fz, tx, ty, tz.")
+                    fts = header.force_torque_sensor
+                    if not fts:
+                        problems.append("ee_wrench is recorded but force_torque_sensor metadata is missing.")
+                    expected = {"wrist_ft": "measured", "joint_torque_estimate": "estimated"}.get(fts.get("type"))
+                    prov = wrench.attrs.get("provenance")
+                    if prov not in ("measured", "estimated") or (expected and prov != expected):
+                        problems.append("ee_wrench provenance must be measured for wrist_ft or estimated for joint_torque_estimate.")
     except Exception as e:
         problems.append(f"Could not inspect trajectories in {h5_path.name}: {e}")
         return duration
@@ -265,7 +282,7 @@ def _videos(
 
 
 def _annotation_vs_recording(
-    row: dict, duration: float | None, samples_root: Path, problems: list[str], warnings: list[str]
+    row: dict, duration: float | None, samples_root: Path, problems: list[str], warnings: list[str], *, task_variant: str | None = None
 ) -> None:
     if duration is None:
         return
@@ -286,7 +303,7 @@ def _annotation_vs_recording(
                 )
         except ValueError:
             pass
-    if timeout:
+    if timeout and task_variant != "other":
         if outcome == "success" and duration > timeout + TIMEOUT_SLACK_S:
             problems.append(
                 f"Outcome is success but the episode ({duration:.1f}s) exceeds the {timeout}s "
@@ -308,7 +325,7 @@ def consistency_problems(
     duration = _trajectories(paths.h5, header, problems)
     _videos(paths, header, duration, problems, warnings)
     if row is not None:
-        _annotation_vs_recording(row, duration, samples_root, problems, warnings)
+        _annotation_vs_recording(row, duration, samples_root, problems, warnings, task_variant=header.task_variant)
     elif duration is not None and not (MIN_DURATION_S <= duration <= MAX_DURATION_S):
         problems.append(
             f"Episode lasts {duration:.2f}s; it must be between {MIN_DURATION_S:.0f} and {MAX_DURATION_S:.0f} s."

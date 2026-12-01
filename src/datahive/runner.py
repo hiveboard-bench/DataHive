@@ -242,12 +242,15 @@ def trial_episodes(samples_root: Path, session_id: str) -> dict[str, dict[str, A
             if rec.session_id == session_id and rec.trial_id:
                 try:
                     paths = resolve_episode_paths(samples_root, rec.episode_id, rec.session_id)
-                    missing = missing_parts(paths, read_header(paths.h5))
+                    header = read_header(paths.h5)
+                    missing = missing_parts(paths, header)
+                    variant = header.task_variant
                 except Exception:
                     missing = []
+                    variant = None
                 episodes[rec.trial_id] = {"episode_id": rec.episode_id, "status": rec.effective_status,
                                           "valid": rec.status in ("validated", "uploaded") and not missing,
-                                          "incomplete": bool(missing), "missing": missing}
+                                          "incomplete": bool(missing), "missing": missing, "task_variant": variant}
     return episodes
 
 
@@ -308,6 +311,8 @@ def record_trial(samples_root: Path, session_id: str, trial_id: str | None, fiel
     attachment_id = plan[trial_id]["attachment_id"]
     info = load_registry(samples_root)[attachment_id]
 
+    variant = trial_episodes(samples_root, session_id).get(trial_id, {}).get("task_variant")
+    composed = info.composed_assembly and variant != "other"
     outcome = fields.get("outcome")
     data = {
         "trial_id": trial_id,
@@ -331,15 +336,15 @@ def record_trial(samples_root: Path, session_id: str, trial_id: str | None, fiel
         "schema_version": ANNOTATION_SCHEMA_CURRENT,
     }
     try:
-        annotation = TrialAnnotation.model_validate(data, context={"composed_assembly": info.composed_assembly})
+        annotation = TrialAnnotation.model_validate(data, context={} if variant == "other" else {"composed_assembly": composed})
     except Exception as e:
         raise AnnotationError(f"Invalid trial: {e}") from e
 
-    if outcome == "success" and info.timeout and annotation.completion_time_s > info.timeout:
+    if variant != "other" and outcome == "success" and info.timeout and annotation.completion_time_s > info.timeout:
         raise AnnotationError(
             f"Completion time {annotation.completion_time_s}s exceeds the {info.timeout}s timeout; record it as 'timeout'."
         )
-    if info.composed_assembly and info.stages:
+    if composed and info.stages:
         n = len(info.stages)
         if annotation.stage_reached is not None and annotation.stage_reached > n:
             raise AnnotationError(f"stage_reached cannot exceed the {n} stages of '{attachment_id}'.")
@@ -358,10 +363,37 @@ def remove_trial(samples_root: Path, session_id: str, trial_id: str) -> bool:
 _CAMERA_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+def _str_attr(attrs: dict, key: str) -> str | None:
+    """A non-empty string attribute of an uploaded .h5, or None (keeps a recorded task_variant)."""
+    value = attrs.get(key)
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "replace")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if not isinstance(value, str):
+        raise DatahiveError(f"{key} must be text in the uploaded HDF5 header.")
+    return value.strip()
+
+
+def _json_attr(attrs: dict, key: str) -> dict | None:
+    value = attrs.get(key)
+    if value is None:
+        return None
+    try:
+        if isinstance(value, bytes):
+            value = value.decode("utf-8")
+        decoded = json.loads(value) if isinstance(value, str) else value
+        if not isinstance(decoded, dict):
+            raise ValueError("expected a JSON object")
+        return decoded
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise DatahiveError(f"Invalid {key} in uploaded HDF5: {exc}") from exc
+
+
 def add_episode_files(
     samples_root: Path, session_id: str, trial_id: str, h5_src: Path | None,
     videos: dict[str, Path], *, partial: bool = False, allow_empty: bool = False,
-    timer_s: float | None = None,
+    timer_s: float | None = None, task_variant: str | None = None, task_variant_notes: str | None = None,
 ) -> dict[str, Any]:
     """Adds an operator-supplied HDF5 and/or videos to the episode of a trial.
 
@@ -371,7 +403,9 @@ def add_episode_files(
     still missing marks the episode as incomplete. The header is rebuilt from the
     robot profile and the session, so an uploaded HDF5 only has to carry the
     recorded data (/observations/robot_states, /actions). The trial does not need to be
-    annotated first: that happens afterwards, in Annotate."""
+    annotated first: that happens afterwards, in Annotate. Recorded wrench metadata,
+    measurement context, units, pose representation and fabrication details are retained.
+    A missing task_variant stays unspecified unless the operator supplies one."""
     import shutil
 
     import h5py
@@ -429,6 +463,36 @@ def add_episode_files(
             previous_timer = read_header(h5_dest).manual_timer_s
         except Exception:
             previous_timer = None
+    # Validate metadata before replacing the existing HDF5 or moving uploaded files.
+    try:
+        if rebuild:
+            header = make_header(
+                profile, session_id=session_id, episode_id=episode_id, trial_id=trial_id,
+                task_ids=[entry["attachment_id"]], lab_id=session["lab_id"], collection_mode="manual",
+                policy=_str_attr(old_attrs, "policy"),
+            )
+            data = header.model_dump()
+            data["task_variant"] = _str_attr(old_attrs, "task_variant")
+            data["task_variant_notes"] = _str_attr(old_attrs, "task_variant_notes")
+            for key in ("force_torque_sensor", "measurement_context", "units_and_frames", "board_fabrication", "low_level", "gains"):
+                value = _json_attr(old_attrs, key)
+                if value is not None:
+                    data[key] = value
+            for key in ("robot_state_orientation_representation", "board_mounting", "hiveboard_version", "control_mode"):
+                value = _str_attr(old_attrs, key)
+                if value is not None:
+                    data[key] = value
+        else:
+            data = read_header(h5_dest).model_dump()
+        if task_variant is not None:
+            data["task_variant"] = task_variant
+            data["task_variant_notes"] = task_variant_notes
+        elif task_variant_notes is not None:
+            data["task_variant_notes"] = task_variant_notes
+        from datahive.schema import EpisodeHeader
+        header = EpisodeHeader.model_validate(data)
+    except (ValueError, TypeError) as exc:
+        raise DatahiveError(f"Invalid recording metadata: {exc}") from exc
     if h5_src is not None:
         h5_dest.unlink(missing_ok=True)
         shutil.move(str(h5_src), str(h5_dest))
@@ -440,14 +504,6 @@ def add_episode_files(
         dest.unlink(missing_ok=True)
         shutil.move(str(src), str(dest))
 
-    if rebuild:
-        header = make_header(
-            profile, session_id=session_id, episode_id=episode_id, trial_id=trial_id,
-            task_ids=[entry["attachment_id"]], lab_id=session["lab_id"], collection_mode="manual",
-            policy=str(old_attrs["policy"]) if isinstance(old_attrs.get("policy"), str) and old_attrs.get("policy") else None,
-        )
-    else:
-        header = read_header(h5_dest)
     if timer_s is not None:
         header.manual_timer_s = round(float(timer_s), 3)
     elif header.manual_timer_s is None and previous_timer is not None:

@@ -33,7 +33,14 @@ PROPRIOCEPTION_FIELDS = (
     "joint_torque_or_current",
     "ee_pose",
     "ee_state",
+    "ee_wrench",
 )
+
+# Optional six-axis wrench at the end effector, [fx, fy, fz, tx, ty, tz] in N and N*m,
+# expressed as described by the profile's force_torque_sensor block.
+EE_WRENCH_WIDTH = 6
+
+
 def _orientation_width(representation: str | None) -> int:
     if representation == "quat":
         return 4
@@ -177,12 +184,14 @@ _JSON_HEADER_FIELDS = {
     "action_space",
     "action_joint_names",
     "gains",
+    "force_torque_sensor",
+    "measurement_context",
     "intrinsic_calibration_matrix",
     "extrinsic_calibration_matrix",
 }
 
 _NULLABLE_STRING_FIELDS = {
-    "collection_mode", "manual_timer_s", "orientation_representation", "robot_state_orientation_representation", "policy", "board_mounting", "hiveboard_version", "control_mode",
+    "collection_mode", "task_variant", "task_variant_notes", "manual_timer_s", "orientation_representation", "robot_state_orientation_representation", "policy", "board_mounting", "hiveboard_version", "control_mode",
     "robot_name", "gripper_name", "is_biarm", "uses_mobile_base", "control_freq",
 }
 
@@ -337,7 +346,8 @@ def content_hash(samples_root: Path, episode_id: str, session_id: str | None = N
 def make_header(
     profile: RobotProfile, *, session_id: str, episode_id: str, trial_id: str,
     task_ids: list[str] | None, lab_id: str, policy: str | None = None,
-    collection_mode: str | None = None,
+    collection_mode: str | None = None, task_variant: str | None = None,
+    task_variant_notes: str | None = None, measurement_context: dict[str, Any] | None = None,
 ) -> EpisodeHeader:
     """Header for a new episode: the current robot profile snapshotted, plus the
     episode identity. Shared by EpisodeWriter and manually uploaded episodes."""
@@ -367,6 +377,7 @@ def make_header(
         orientation_representation=snapshot.get("orientation_representation"),
         robot_state_orientation_representation=snapshot.get("robot_state_orientation_representation"),
         gains=snapshot.get("gains") or {},
+        force_torque_sensor=snapshot.get("force_torque_sensor") or {},
         intrinsic_calibration_matrix=snapshot.get("intrinsic_calibration_matrix") or {},
         extrinsic_calibration_matrix=snapshot.get("extrinsic_calibration_matrix") or {},
         cameras=snapshot.get("cameras") or [],
@@ -374,6 +385,9 @@ def make_header(
         created_at=datetime.now(timezone.utc),
         schema_version=EPISODE_SCHEMA_CURRENT,
         collection_mode=collection_mode,
+        task_variant="standard" if task_variant is None else task_variant,
+        measurement_context=measurement_context or {},
+        task_variant_notes=(task_variant_notes or "").strip() or None,
     )
 
 
@@ -394,6 +408,9 @@ class EpisodeWriter:
         profile: RobotProfile | None = None,
         policy: str | None = None,
         collection_mode: str | None = None,
+        task_variant: str | None = None,
+        task_variant_notes: str | None = None,
+        measurement_context: dict[str, Any] | None = None,
     ):
         self.samples_root = Path(samples_root)
         self.session_id = session_id
@@ -416,6 +433,7 @@ class EpisodeWriter:
         header = make_header(
             profile, session_id=session_id, episode_id=episode_id, trial_id=trial_id,
             task_ids=task_ids, lab_id=lab_id, policy=policy, collection_mode=collection_mode,
+            task_variant=task_variant, task_variant_notes=task_variant_notes, measurement_context=measurement_context,
         )
         self.header = header
         # Never silently truncate an existing episode. A caller must choose a
@@ -453,8 +471,28 @@ class EpisodeWriter:
         joint_torque_or_current=None,
         ee_pose=None,
         ee_state=None,
+        ee_wrench=None,
         provenance: dict[str, Literal["measured", "estimated"]],
     ) -> None:
+        n_steps = self._proprio_datasets.get("timestamp")
+        if n_steps is not None and len(n_steps):
+            if (ee_wrench is not None) != ("ee_wrench" in self._proprio_datasets):
+                raise ValueError("ee_wrench must be present on every robot-state sample or absent for the entire episode")
+        if ee_wrench is not None:
+            ee_wrench = np.asarray(ee_wrench, dtype=float)
+            if ee_wrench.shape != (EE_WRENCH_WIDTH,):
+                raise ValueError("ee_wrench must hold six values in shape (6,): [fx, fy, fz, tx, ty, tz] (N, N*m)")
+            if not np.isfinite(ee_wrench).all():
+                raise ValueError("ee_wrench must contain only finite values")
+            prov = provenance.get("ee_wrench")
+            if prov not in ("measured", "estimated"):
+                raise ValueError("ee_wrench requires explicit measured or estimated provenance")
+            expected = {"wrist_ft": "measured", "joint_torque_estimate": "estimated"}.get(self.header.force_torque_sensor.get("type"))
+            if expected and prov != expected:
+                raise ValueError(f"ee_wrench provenance must be {expected} for this sensor type")
+            previous = self._proprio_datasets.get("ee_wrench")
+            if previous is not None and previous.attrs.get("provenance") != prov:
+                raise ValueError("ee_wrench provenance cannot change within an episode")
         fields = {
             "timestamp": timestamp,
             "joint_position": joint_position,
@@ -462,6 +500,7 @@ class EpisodeWriter:
             "joint_torque_or_current": joint_torque_or_current,
             "ee_pose": ee_pose,
             "ee_state": ee_state,
+            "ee_wrench": None if ee_wrench is None else np.asarray(ee_wrench, dtype=float).reshape(EE_WRENCH_WIDTH),
         }
         for name, value in fields.items():
             if value is None:

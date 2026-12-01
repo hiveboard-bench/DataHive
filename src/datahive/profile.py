@@ -7,6 +7,7 @@ robot_profile.yaml never retroactively change already-recorded episodes.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -85,13 +86,27 @@ SKELETON: dict[str, Any] = {
         "material": None,  # filament type and manufacturer
         "print_settings": None,  # nozzle, layer height, walls, infill, part orientation
         "post_processing": None,  # sanding, lubrication, dimensional adjustments, or "none"
-        "calibration_notes": None,  # relevant calibration or setup changes
+        "calibration_notes": None,  # relevant calibration or setup changes, caliper readings of parts, board position in the robot base frame
+    },
+    "force_torque_sensor": {  # optional: fill only if you record ee_wrench
+        "type": None,  # wrist_ft | joint_torque_estimate
+        "model": None,  # e.g. ATI Mini45, UR e-Series built-in, Franka external wrench estimate
+        "frame": None,  # frame ee_wrench is expressed in: tcp | flange | sensor | base | stiffness | custom
+        "reference_point": None,  # point the torques are taken about: tcp | flange | sensor | base | stiffness | custom
+        "gravity_compensated": None,  # tool-weight compensation, not just a one-pose tare
+        "sign_convention": None,  # environment_on_robot | robot_on_environment
+        "source": None,  # API field/topic and driver/firmware version
+        "frame_description": None,  # frame names and transforms to the recorded TCP
+        "sample_rate_hz": None,  # native sensor/estimator output rate
+        "filtering": None,  # vendor and additional filtering, or unknown
+        "calibration": None,  # calibration date/method and payload settings
     },
     "units_and_frames": {
         "joint_position": "rad",
         "joint_velocity": "rad/s",
         "joint_torque_or_current": "N*m",
         "ee_pose": "position_m_quaternion_xyzw_in_base_frame",
+        "ee_wrench": "force_N_torque_Nm_fx_fy_fz_tx_ty_tz_see_force_torque_sensor",
         "timestamp": "monotonic_seconds",
     },
 }
@@ -108,6 +123,7 @@ class RobotProfile:
     board_mounting: str | None = None
     hiveboard_version: str | None = None
     board_fabrication: dict[str, Any] = field(default_factory=dict)
+    force_torque_sensor: dict[str, Any] = field(default_factory=dict)
     units_and_frames: dict[str, Any] = field(default_factory=dict)
     platform_id: str | None = None
     robot_name: str | None = None
@@ -138,6 +154,8 @@ class RobotProfile:
             board_mounting=raw.get("board_mounting"),
             hiveboard_version=raw.get("hiveboard_version"),
             board_fabrication=raw.get("board_fabrication") or {},
+            force_torque_sensor=({k: v for k, v in raw["force_torque_sensor"].items() if v not in (None, "")}
+                                 if isinstance(raw.get("force_torque_sensor"), dict) else raw.get("force_torque_sensor") or {}),
             units_and_frames=raw.get("units_and_frames") or {},
             platform_id=raw.get("platform_id") or derive_platform_id(raw.get("robot_name") or manipulator.get("model"), raw.get("gripper_name")) or None,
             robot_name=raw.get("robot_name") or manipulator.get("model"),
@@ -165,6 +183,7 @@ class RobotProfile:
             "board_mounting": self.board_mounting,
             "hiveboard_version": self.hiveboard_version,
             "board_fabrication": self.board_fabrication,
+            "force_torque_sensor": self.force_torque_sensor,
             "units_and_frames": self.units_and_frames,
             "platform_id": self.platform_id,
             "robot_name": self.robot_name,
@@ -232,6 +251,47 @@ GAIN_CONTROLLERS: dict[str, tuple[str, ...]] = {
 
 def _is_number_list(v: Any) -> bool:
     return isinstance(v, (list, tuple)) and len(v) > 0 and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v)
+
+
+FORCE_TORQUE_SENSOR_CHOICES: dict[str, tuple[str, ...]] = {
+    "type": ("wrist_ft", "joint_torque_estimate"),
+    "frame": ("tcp", "flange", "sensor", "base", "stiffness", "custom"),
+    "reference_point": ("tcp", "flange", "sensor", "base", "stiffness", "custom"),
+    "sign_convention": ("environment_on_robot", "robot_on_environment"),
+}
+
+
+def force_torque_sensor_problems(fts: Any) -> list[str]:
+    """Optional block. Left empty, nothing is checked; once any field is filled, the
+    fields needed to interpret ee_wrench (type, frame, reference_point, sign) must be valid."""
+    if fts in (None, "", {}):
+        return []
+    if not isinstance(fts, dict):
+        return ["force_torque_sensor must be a mapping (type, model, frame, reference_point, gravity_compensated)."]
+    if all(v in (None, "") for v in fts.values()):
+        return []
+    problems: list[str] = []
+    for key, allowed in FORCE_TORQUE_SENSOR_CHOICES.items():
+        value = fts.get(key)
+        if value in (None, ""):
+            problems.append(f"force_torque_sensor.{key} is not set ({' | '.join(allowed)}); it is needed to read ee_wrench.")
+        elif value not in allowed:
+            problems.append(f"force_torque_sensor.{key} is '{value}'; use one of {', '.join(allowed)}.")
+    extra = sorted(set(fts) - {*FORCE_TORQUE_SENSOR_CHOICES, "model", "gravity_compensated", "source", "frame_description", "sample_rate_hz", "filtering", "calibration"})
+    if extra:
+        problems.append(f"force_torque_sensor has unknown field(s) {extra}.")
+    for key in ("model", "source", "frame_description", "filtering", "calibration"):
+        if fts.get(key) is not None and not isinstance(fts[key], str):
+            problems.append(f"force_torque_sensor.{key} must be text.")
+    if "custom" in (fts.get("frame"), fts.get("reference_point")) and not str(fts.get("frame_description") or "").strip():
+        problems.append("force_torque_sensor.frame_description is required for custom frames or reference points.")
+    rate = fts.get("sample_rate_hz")
+    if rate not in (None, "") and (isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate <= 0):
+        problems.append("force_torque_sensor.sample_rate_hz must be a finite positive number.")
+    gc = fts.get("gravity_compensated")
+    if gc not in (None, "") and not isinstance(gc, bool):
+        problems.append("force_torque_sensor.gravity_compensated must be true or false.")
+    return problems
 
 
 def gains_problems(gains: Any, joint_names: list[str] | None = None) -> list[str]:
@@ -373,6 +433,17 @@ def normalize_profile(data: dict[str, Any]) -> dict[str, Any]:
         out["robot_name"] = manipulator["model"]
     for key in ("is_biarm", "uses_mobile_base"):
         out[key] = _as_bool(out.get(key))
+    if isinstance(out.get("force_torque_sensor"), dict):
+        fts = {k: (str(v).strip() or None) if isinstance(v, str) else v for k, v in out["force_torque_sensor"].items()}
+        gc = fts.get("gravity_compensated")
+        normalized_gc = _as_bool(gc)
+        fts["gravity_compensated"] = normalized_gc if normalized_gc is not None else gc
+        if fts.get("sample_rate_hz") not in (None, "") and not isinstance(fts["sample_rate_hz"], bool):
+            try:
+                fts["sample_rate_hz"] = float(fts["sample_rate_hz"])
+            except (ValueError, TypeError):
+                pass
+        out["force_torque_sensor"] = fts
     actions: list[str] = []
     for a in out.get("action_space") or []:
         a = str(a).strip()
@@ -453,6 +524,7 @@ def incompleteness_problems(raw: dict[str, Any]) -> list[str]:
         if not action_names:
             problems.append("action_joint_names are required when action_space contains a joint action.")
     problems.extend(gains_problems(raw.get("gains"), joint_names))
+    problems.extend(force_torque_sensor_problems(raw.get("force_torque_sensor")))
     problems.extend(calibration_problems(raw))
     ee = raw.get("end_effector") or {}
     if not ee.get("type"):

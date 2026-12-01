@@ -71,14 +71,24 @@ All cameras on the rig must share the same resolution and fps. `resolution`, `fp
 - `intrinsic_calibration_matrix` (3x3) / `extrinsic_calibration_matrix` (4x4), keyed by camera
   name (camera must exist in `cameras`).
 - `board_mounting` (`horizontal` | `vertical`), `hiveboard_version`, `board_fabrication`
-  (`printer`, `material`, `print_settings`, `post_processing`, `calibration_notes`).
+  (`printer`, `material`, `print_settings`, `post_processing`, `calibration_notes`). Put caliper
+  readings of printed parts and the board position in the robot base frame in `calibration_notes`.
+- `force_torque_sensor`: optional for `ee_wrench`. Once populated, require `type` (`wrist_ft` |
+  `joint_torque_estimate`), `frame`, `reference_point` and `sign_convention`
+  (`environment_on_robot` | `robot_on_environment`). Frames/origins accept `tcp`, `flange`,
+  `sensor`, `base`, `stiffness` or `custom`. Ask for axis definitions and transforms in
+  `frame_description` (required for `custom`). Record `model`, `source` (API and version),
+  native `sample_rate_hz`, `filtering`, `calibration` and `gravity_compensated` when known.
+  Taring at one pose does not establish tool-weight compensation across orientations.
+  Leave the block empty if no wrench is recorded. Store trial-specific specimen, ring and
+  tare details in the episode's `measurement_context` JSON object.
 - `units_and_frames`: defaults are `rad`, `rad/s`, `N*m`, `position_m_quaternion_xyzw_in_base_frame`,
   `monotonic_seconds`. Change them only if the recorded data truly uses other units — and then
   it is usually better to convert the data.
 
 ## Not collected (yet)
 
-Depth, point clouds, base odometry, force/torque, tactile, IMU, audio and camera calibration
+Depth, point clouds, base odometry, tactile, IMU, audio and camera calibration
 streams are not part of the episode format. Do not try to add extra datasets expecting them to
 be validated or uploaded.
 
@@ -91,3 +101,7 @@ be validated or uploaded.
 5. End effector type, actuated DOF, command modality?
 6. Cameras: names, placement, resolution, fps (all the same)?
 7. Who or what drives it (`policy`)?
+
+8. If recording wrench: sensor or joint-torque estimate? Native rate, axes, moment origin,
+   sign, transforms, payload compensation, filtering and tare method? Do not infer these
+   from an API name. See [the force–torque guide](https://github.com/hiveboard-bench/DataHive/blob/main/docs/force-torque.md).

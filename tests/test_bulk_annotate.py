@@ -78,11 +78,13 @@ def test_bulk_annotate_reports_failures_without_aborting(samples_root):
     assert not is_annotated(samples_root, "ep2")
 
 
-def test_bulk_annotate_requires_annotator_and_real_operator(samples_root):
+def test_bulk_annotate_defaults_annotator_to_operator_and_needs_real_operator(samples_root):
     _three_episodes(samples_root)
-    results = bulk_annotate_episodes(samples_root, ["ep1", "ep2"], {**SUCCESS, "annotator_name": ""},
+    results = bulk_annotate_episodes(samples_root, ["ep1", "ep2"], {**SUCCESS, "annotator_name": "", "operator_name": "Amy"},
                                      per_episode={"ep2": {"annotator_name": "Ann", "operator_name": "Unassigned"}})
-    assert results[0]["status"] == "failed" and "annotator_name" in results[0]["error"]
+    assert results[0]["status"] == "annotated", results
+    rows = {r["trial_id"]: r for r in read_rows(trials_csv_path(samples_root, "sess1"))}
+    assert rows["t1"]["annotator_name"] == "Amy"
     assert results[1]["status"] == "failed" and "operator_name" in results[1]["error"]
 
 

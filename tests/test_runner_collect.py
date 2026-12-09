@@ -537,7 +537,7 @@ def test_delete_session(client, samples_root, filled_profile, tmp_path):
     sid = client.post("/api/runner/sessions", json={"operator_name": "Op", "lab_id": "l", "platform_id": "p",
                       "attachment_ids": ["valve_ball"], "per_task": 1}).json()["session_id"]
     client.post(f"/api/runner/sessions/{sid}/trials", json={"outcome": "success", "completion_time_s": 1.5, "strategy": "prehensile"})
-    assert client.delete(f"/api/runner/sessions/{sid}").json() == {"ok": True}
+    assert client.delete(f"/api/runner/sessions/{sid}").json() == {"ok": True, "deleted_episodes": 0}
     assert client.get(f"/api/runner/sessions/{sid}").status_code == 404
     assert not (samples_root / sid).exists()
     assert client.delete("/api/runner/sessions/nope").status_code == 404
@@ -550,6 +550,28 @@ def test_delete_session_refuses_when_episodes_exist(client, samples_root, filled
     r = client.delete(f"/api/runner/sessions/{sid}")
     assert r.status_code == 409 and "1 episode" in r.json()["detail"]
     assert client.get(f"/api/runner/sessions/{sid}").status_code == 200
+
+
+def test_delete_session_with_its_episodes(client, samples_root, filled_profile):
+    sid = client.post("/api/runner/sessions", json={"operator_name": "Op", "lab_id": "l", "platform_id": "p",
+                      "attachment_ids": ["valve_ball"], "per_task": 2}).json()["session_id"]
+    make_episode(samples_root, sid, "ep_a", trial_id="1", profile=filled_profile)
+    make_episode(samples_root, sid, "ep_b", trial_id="2", profile=filled_profile)
+    listed = next(s for s in client.get("/api/runner/sessions").json() if s["session_id"] == sid)
+    assert listed["n_episodes"] == 2 and listed["n_uploaded"] == 0
+
+    r = client.delete(f"/api/runner/sessions/{sid}?episodes=true")
+    assert r.status_code == 200 and r.json() == {"ok": True, "deleted_episodes": 2}
+    assert client.get(f"/api/runner/sessions/{sid}").status_code == 404
+    assert not (samples_root / sid).exists()
+    assert [e["episode_id"] for e in client.get("/api/episodes").json()] == []
+
+
+def test_session_delete_asks_for_confirmation_in_a_modal(client):
+    js = client.get("/runner.js").text
+    assert "rnConfirmDeleteSession(find(b.dataset.delete))" in js
+    modal = js[js.index("function rnConfirmDeleteSession"):js.index("// ---------------------------------------------------------------- task plan")]
+    assert "?episodes=true" in modal and "danger-solid" in modal and "removed from the Hub too" in modal
 
 
 def test_session_rows_offer_edit_and_delete_not_review(client):

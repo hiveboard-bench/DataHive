@@ -287,7 +287,7 @@ def bulk_annotate_episodes(
             if not operator or is_placeholder_operator(operator):
                 raise AnnotationError("operator_name is required (who actually ran the trial)")
             if not (data.get("annotator_name") or "").strip():
-                raise AnnotationError("annotator_name is required")
+                data["annotator_name"] = operator  # the operator annotates their own trials by default
 
             annotate_episode(samples_root, episode_id, data, validate_after=False)
             result["status"] = "annotated"

@@ -518,17 +518,53 @@ function rnWireSetup() {
   const find = (id) => rn.sessions.find((x) => x.session_id === id);
   rn.root.querySelectorAll("[data-resume]").forEach((b) => (b.onclick = () => { const s = find(b.dataset.resume); rnUseSession(s, s.complete ? "review" : "task"); }));
   rn.root.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => rnOpenEditPlan(find(b.dataset.edit))));   // no navigation
-  rn.root.querySelectorAll("[data-delete]").forEach((b) => (b.onclick = async () => {
-    const sid = b.dataset.delete;
-    if (!confirm(`Delete session ${sid} and its trials? This cannot be undone.`)) return;
+  rn.root.querySelectorAll("[data-delete]").forEach((b) => (b.onclick = () => rnConfirmDeleteSession(find(b.dataset.delete))));
+  document.getElementById("rnNewBtn").onclick = rnOpenNewSession;
+}
+
+// Deletes a session together with its episodes, after an explicit confirmation.
+function rnConfirmDeleteSession(s) {
+  const sid = s.session_id;
+  const n = s.n_episodes || 0, up = s.n_uploaded || 0;
+  const close = () => { const m = document.getElementById("rnDeleteModal"); if (m) m.remove(); };
+  close();
+  const what = n
+    ? `<p style="margin-top:0">This deletes the session, its trial results and <b>${n} recorded episode(s)</b> (HDF5 files and videos).</p>
+       ${up ? `<p class="rn-alert"><b>${up}</b> of them ${up === 1 ? "is" : "are"} already on the Hub and will be removed from the Hub too.</p>` : ""}`
+    : `<p style="margin-top:0">This deletes the session and its trial results. It has no recorded episodes.</p>`;
+  document.body.insertAdjacentHTML("beforeend", `
+  <div class="rn-modal" id="rnDeleteModal" style="z-index:60">
+    <div class="rn-modal-panel" style="width:min(520px,100%)" role="dialog" aria-label="Delete session">
+      <div class="rn-modal-head"><h2>Delete session?</h2><button type="button" id="rnDeleteX" aria-label="Close">&#10005;</button></div>
+      <section class="rn-card">
+        <p><code>${escapeHtml(sid)}</code></p>
+        ${what}
+        <p class="rn-muted">This cannot be undone.</p>
+        <div class="rn-form-actions"><button type="button" id="rnDeleteCancel">Cancel</button>
+          <button type="button" class="danger-solid" id="rnDeleteGo">${n ? `Delete session and ${n} episode(s)` : "Delete session"}</button></div>
+      </section>
+    </div>
+  </div>`);
+  document.getElementById("rnDeleteX").onclick = close;
+  document.getElementById("rnDeleteCancel").onclick = close;
+  const go = document.getElementById("rnDeleteGo");
+  go.onclick = async () => {
+    go.disabled = true;
+    go.textContent = "Deleting\u2026";
     try {
-      await api(`/api/runner/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+      const res = await api(`/api/runner/sessions/${encodeURIComponent(sid)}?episodes=true`, { method: "DELETE" });
+      close();
       rn.sessions = await api("/api/runner/sessions");
       rnRender();
-      showToast(`Session ${sid} deleted.`, { type: "success", title: "Deleted", timeout: 3000 });
-    } catch (err) { showToast(err.message, { type: "error", title: "Delete failed", timeout: 9000 }); }
-  }));
-  document.getElementById("rnNewBtn").onclick = rnOpenNewSession;
+      if (typeof refreshList === "function") { refreshList().catch(() => {}); renderListStats().catch(() => {}); }
+      const extra = res.deleted_episodes ? ` and ${res.deleted_episodes} episode(s)` : "";
+      showToast(`Session ${sid}${extra} deleted.`, { type: "success", title: "Deleted", timeout: 4000 });
+    } catch (err) {
+      go.disabled = false;
+      go.textContent = n ? `Delete session and ${n} episode(s)` : "Delete session";
+      showToast(err.message, { type: "error", title: "Delete failed", timeout: 9000 });
+    }
+  };
 }
 
 // ---------------------------------------------------------------- task plan
@@ -984,7 +1020,7 @@ function rnGlobalReviewHtml() {
     <tr><td><code>${escapeHtml(s.session_id)}</code></td><td>${s.date}</td><td>${escapeHtml(s.operator_name)}</td>
     <td>${escapeHtml(humanize(s.mode || "manual"))}</td><td>${s.n_recorded}/${s.n_planned}</td><td>${s.n_success}</td>
     <td>${s.n_episodes_valid || 0}</td>
-    <td class="rn-right"><div class="rn-row-actions"><button type="button" class="rn-mini" data-open="${escapeHtml(s.session_id)}">Open</button>${s.n_episodes_valid ? `<a href="/api/runner/sessions/${encodeURIComponent(s.session_id)}/trials.csv" class="rn-link"><button type="button" class="rn-mini">trials_${escapeHtml(s.session_id)}.csv</button></a>` : ""}</div></td></tr>`).join("");
+    <td class="rn-right"><div class="rn-row-actions"><button type="button" class="rn-mini" data-open="${escapeHtml(s.session_id)}">Open</button>${s.n_episodes_valid ? `<a href="/api/runner/sessions/${encodeURIComponent(s.session_id)}/trials.csv" class="rn-link" title="Download trials_${escapeHtml(s.session_id)}.csv"><button type="button" class="rn-mini">Trials</button></a>` : ""}</div></td></tr>`).join("");
   return `
   <div class="view-inner rn-wide">
     <div class="rn-head"><p class="eyebrow">Runner</p><h2>Review</h2>

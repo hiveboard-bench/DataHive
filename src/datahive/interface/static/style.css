@@ -221,6 +221,9 @@ button.primary:hover { background: var(--accent); color: #fff; }
 .task-multi-actions button { height: 2.7rem; box-sizing: border-box; }
 .task-multi-done { margin-left: 0.4rem; min-width: 6.5rem; padding: 0.65rem 1.2rem; font-size: 1rem; font-weight: 700; }
 button.danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+button.danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+button.danger-solid:hover { filter: brightness(0.92); }
+button.danger-solid:disabled { opacity: 0.6; }
 button.danger:hover { background: var(--danger); color: #fff; }
 
 select {

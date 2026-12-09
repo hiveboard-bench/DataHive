@@ -771,11 +771,10 @@ const BULK_SEVERITIES = ["minor", "moderate", "critical"];
 const BULK_STRATEGIES = ["prehensile", "non_prehensile"];
 
 function bulkAnnotateFormHtml() {
-  const annotator = localStorage.getItem(LAST_ANNOTATOR_KEY) || "";
   return `
     <div class="field-grid">
       <label>Operator name <span class="optional-mark">(optional)</span><input name="operator_name" placeholder="Default: each session's operator"></label>
-      <label>${fieldLabel("Annotator name")}<input name="annotator_name" value="${escapeHtml(annotator)}" placeholder="Who is annotating"></label>
+      <label>Annotator name <span class="optional-mark">(optional)</span><input name="annotator_name" placeholder="Default: same as the operator"></label>
       <label class="full">${fieldLabel("Outcome")}
         ${segmentedControlHtml("outcome", BULK_OUTCOMES, "", OUTCOME_MEANINGS)}
       </label>
@@ -833,7 +832,6 @@ function openBulkAnnotate(ids) {
     const fd = Object.fromEntries(new FormData(form).entries());
     const problem = !fd.outcome ? "Choose an outcome."
       : !fd.strategy ? "Choose a strategy."
-      : !(fd.annotator_name || "").trim() ? "Annotator name is required."
       : (fd.operator_name || "").trim().toLowerCase() === "unassigned" ? "Enter who actually ran the trials, not 'Unassigned'."
       : (fd.outcome !== "success" && fd.failure_cause === "other" && !(fd.failure_cause_detail || "").trim()) ? "Describe the failure (Reason)."
       : null;
@@ -842,7 +840,7 @@ function openBulkAnnotate(ids) {
     const isSuccess = fd.outcome === "success";
     const fields = {
       operator_name: (fd.operator_name || "").trim() || null,
-      annotator_name: fd.annotator_name.trim(),
+      annotator_name: (fd.annotator_name || "").trim() || null,
       outcome: fd.outcome,
       failure_cause: isSuccess ? null : fd.failure_cause,
       failure_cause_detail: !isSuccess && fd.failure_cause === "other" ? fd.failure_cause_detail.trim() : "",
@@ -858,7 +856,7 @@ function openBulkAnnotate(ids) {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ episode_ids: ids, fields, overwrite: !!fd.overwrite }),
       });
-      try { localStorage.setItem(LAST_ANNOTATOR_KEY, fields.annotator_name); } catch (_) {}
+      if (fields.annotator_name) { try { localStorage.setItem(LAST_ANNOTATOR_KEY, fields.annotator_name); } catch (_) {} }
       if (fields.operator_name) { try { localStorage.setItem(LAST_OPERATOR_KEY, fields.operator_name); } catch (_) {} }
       close();
 
@@ -1171,7 +1169,8 @@ async function selectEpisode(episodeId) {
   const validateState = validateStateOf(data.index);
   try {
     if (!ann.operator_name) ann.operator_name = localStorage.getItem(LAST_OPERATOR_KEY) || "";
-    if (!ann.annotator_name) ann.annotator_name = localStorage.getItem(LAST_ANNOTATOR_KEY) || "";
+    // The operator annotates their own trials by default.
+    if (!ann.annotator_name) ann.annotator_name = ann.operator_name || localStorage.getItem(LAST_ANNOTATOR_KEY) || "";
   } catch (_) {}
 
   let initialNotes = ann.notes || "";
@@ -1564,6 +1563,15 @@ async function selectEpisode(episodeId) {
       openFailureHelpOverlay();
     });
   }
+
+  // Annotator follows the operator until someone types a different annotator.
+  let annotatorFollows = !form.annotator_name.value.trim() || form.annotator_name.value.trim() === form.operator_name.value.trim();
+  form.annotator_name.addEventListener("input", () => {
+    annotatorFollows = !form.annotator_name.value.trim() || form.annotator_name.value.trim() === form.operator_name.value.trim();
+  });
+  form.operator_name.addEventListener("input", () => {
+    if (annotatorFollows) form.annotator_name.value = form.operator_name.value;
+  });
 
   function applyAnnotationRow(row) {
     form.operator_name.value = row.operator_name || "";

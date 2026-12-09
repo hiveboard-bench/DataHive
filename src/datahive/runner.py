@@ -181,18 +181,39 @@ def edit_plan(
     return session
 
 
-def delete_session(samples_root: Path, session_id: str) -> None:
-    """Deletes the session plan and its trials. Refuses if episodes were recorded
-    for it, so recorded data is never lost by accident."""
+def session_episodes(samples_root: Path, session_id: str) -> list[tuple[str, str]]:
+    """(episode_id, status) of every episode on disk for this session, plan or not."""
+    with Index(samples_root) as idx:
+        idx.scan()
+        return [(r.episode_id, r.effective_status) for r in idx.all() if r.session_id == session_id]
+
+
+def delete_session(samples_root: Path, session_id: str, *, delete_episodes: bool = False, hub=None) -> int:
+    """Deletes the session plan and its trials; returns how many episodes went with it.
+
+    Without `delete_episodes` it refuses when episodes were recorded for the session, so
+    recorded data is never lost by accident. With it, every episode is deleted first, the
+    same way Annotate deletes one (uploaded episodes are also removed from the Hub); if any
+    of them cannot be deleted, the session is kept."""
     from datahive.paths import episodes_dir
 
     load_session(samples_root, session_id)
     edir = episodes_dir(samples_root, session_id)
-    n = len(list(edir.glob("*.h5"))) if edir.is_dir() else 0
-    if n:
+    episode_ids = [eid for eid, _ in session_episodes(samples_root, session_id)]
+    n = max(len(episode_ids), len(list(edir.glob("*.h5"))) if edir.is_dir() else 0)
+    if n and not delete_episodes:
         raise DatahiveError(
-            f"Session '{session_id}' has {n} episode(s). Delete them in Annotate first, then delete the session."
+            f"Session '{session_id}' has {n} episode(s). Delete them with the session, or in Annotate first."
         )
+    if episode_ids:
+        from datahive.ops import bulk_delete_episodes
+
+        failed = [r for r in bulk_delete_episodes(samples_root, episode_ids, hub=hub) if r.error]
+        if failed:
+            detail = "; ".join(f"{r.episode_id}: {r.error}" for r in failed[:3])
+            raise DatahiveError(
+                f"{len(failed)} episode(s) could not be deleted, so session '{session_id}' was kept ({detail})."
+            )
     for path in (session_path(samples_root, session_id), trials_csv_path(samples_root, session_id),
                  trials_csv_path(samples_root, session_id).with_suffix(".csv.lock")):
         path.unlink(missing_ok=True)
@@ -205,6 +226,7 @@ def delete_session(samples_root: Path, session_id: str) -> None:
         folder.rmdir() if not any(folder.iterdir()) else None
     except OSError:
         pass
+    return len(episode_ids)
 
 
 def set_session_mode(samples_root: Path, session_id: str, mode: str) -> dict[str, Any]:
@@ -276,6 +298,7 @@ def session_progress(samples_root: Path, session_id: str) -> dict[str, Any]:
             next_trial = {**entry, "name": info.name if info else entry["attachment_id"]}
     per_task = {aid: per_task[aid] for aid in registry if aid in per_task}
     recorded = sum(1 for p in plan if p["recorded"])
+    on_disk = session_episodes(samples_root, session_id)
     return {
         "mode": "manual",
         **{k: v for k, v in session.items() if k != "plan"},
@@ -288,6 +311,8 @@ def session_progress(samples_root: Path, session_id: str) -> dict[str, Any]:
         "n_incomplete": sum(1 for p in plan if p["episode"] and p["episode"]["incomplete"]),
         "next_trial": next_trial,
         "n_episodes_valid": sum(1 for p in plan if p["episode"] and p["episode"]["valid"]),
+        "n_episodes": len(on_disk),
+        "n_uploaded": sum(1 for _, status in on_disk if status == "uploaded"),
         "complete": recorded == len(plan),
     }
 

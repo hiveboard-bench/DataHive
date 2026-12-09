@@ -595,14 +595,15 @@ def build_router(samples_root: Path) -> APIRouter:
             raise HTTPException(404, str(e))
 
     @router.delete("/api/runner/sessions/{session_id}")
-    def runner_delete_session(session_id: str):
+    def runner_delete_session(session_id: str, episodes: bool = False):
+        """With ?episodes=true the session's episodes are deleted too (and removed from the Hub if uploaded)."""
         try:
-            runner.delete_session(samples_root, session_id)
+            deleted = runner.delete_session(samples_root, session_id, delete_episodes=episodes)
         except runner.SessionNotFound as e:
             raise HTTPException(404, str(e))
         except DatahiveError as e:
             raise HTTPException(409, str(e))
-        return {"ok": True}
+        return {"ok": True, "deleted_episodes": deleted}
 
     @router.put("/api/runner/sessions/{session_id}/plan")
     def runner_edit_plan(session_id: str, payload: RunnerPlanPayload):

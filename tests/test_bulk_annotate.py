@@ -170,3 +170,32 @@ def test_episode_list_reports_annotated_flag_for_unannotated_filter(samples_root
     # ep2 is annotated but not validated: its status is still "recorded", so the flag is what tells them apart.
     assert flags == {"ep1": False, "ep2": True, "ep3": False}
     assert {e["status"] for e in client.get("/api/episodes").json()} == {"recorded"}
+
+
+def test_hub_delete_skips_files_already_gone(config):
+    """A file deleted on the Hub by hand must not block deleting the episode locally."""
+    from huggingface_hub.utils import HfHubHTTPError
+
+    from datahive.hub import Hub
+
+    class Api:
+        files = {"s/episodes/a.h5", "s/episodes/a_wrist.mp4"}
+        commits: list = []
+
+        def create_commit(self, *, repo_id, repo_type, operations, commit_message):
+            paths = [op.path_in_repo for op in operations]
+            if any(p not in self.files for p in paths):
+                import httpx
+
+                response = httpx.Response(404, request=httpx.Request("POST", "https://huggingface.co/api/x"))
+                raise HfHubHTTPError("Entry Not Found", response=response)
+            self.commits.append(paths)
+            return "ok"
+
+        def list_repo_files(self, *, repo_id, repo_type):
+            return sorted(self.files)
+
+    hub = Hub(config, api=Api())
+    assert hub.delete_paths(["s/episodes/a.h5", "s/episodes/gone.h5", "s/episodes/a_wrist.mp4"], commit_message="d") == "ok"
+    assert Api.commits == [["s/episodes/a.h5", "s/episodes/a_wrist.mp4"]]
+    assert hub.delete_paths(["s/episodes/gone.h5"], commit_message="d") == ""

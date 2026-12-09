@@ -97,21 +97,36 @@ class Hub:
             raise HubError(f"Could not download {remote_path}: {e}") from e
 
     def delete_paths(self, paths: list[str], *, commit_message: str) -> str:
+        """Deletes these files from the repo in one commit. Files already gone from the Hub
+        count as deleted: if the commit fails because one is missing, it is retried with the
+        files that still exist, and nothing is committed when none do."""
         if not paths:
             return ""
-        try:
-            from huggingface_hub import CommitOperationDelete
+        from huggingface_hub import CommitOperationDelete
 
-            ops = [CommitOperationDelete(path_in_repo=p) for p in paths]
+        def commit(selected: list[str]) -> str:
             info = self.api.create_commit(
                 repo_id=self.cfg.repo_id,
                 repo_type=REPO_TYPE,
-                operations=ops,
+                operations=[CommitOperationDelete(path_in_repo=p) for p in selected],
                 commit_message=commit_message,
             )
             return str(info)
+
+        try:
+            return commit(paths)
         except HfHubHTTPError as e:
-            raise HubError(f"Delete failed: {e}") from e
+            if getattr(getattr(e, "response", None), "status_code", None) != 404 and not isinstance(e, EntryNotFoundError):
+                raise HubError(f"Delete failed: {e}") from e
+            first = e
+        remaining = set(self.list_files())
+        existing = [p for p in paths if p in remaining]
+        if not existing:
+            return ""
+        try:
+            return commit(existing)
+        except HfHubHTTPError as e:
+            raise HubError(f"Delete failed: {e}; first attempt: {first}") from e
 
     def list_files(self) -> list[str]:
         try:

@@ -989,3 +989,20 @@ def test_home_guide_is_wired_up():
     for helper in ("showView", "openProfileOverlay"):
         assert helper in guide
     assert guide.count("cta:") == 6
+
+
+def test_deleting_an_earlier_episode_rewinds_the_open_trial(client, samples_root, filled_profile):
+    sid = client.post("/api/runner/sessions", json={"operator_name": "Op", "lab_id": "l", "platform_id": "p",
+                      "attachment_ids": ["valve_ball"], "per_task": 3}).json()["session_id"]
+    plan = client.get(f"/api/runner/sessions/{sid}").json()["plan"]
+    first, second = plan[0]["trial_id"], plan[1]["trial_id"]
+    make_episode(samples_root, sid, "ep_first", trial_id=first, profile=filled_profile)
+    assert client.get(f"/api/runner/sessions/{sid}").json()["next_trial"]["trial_id"] == second
+    assert client.delete("/api/episodes/ep_first").status_code == 200
+    assert client.get(f"/api/runner/sessions/{sid}").json()["next_trial"]["trial_id"] == first
+
+    js = client.get("/runner.js").text
+    refresh = js[js.index("async function rnRefreshSession"):js.index("async function rnUploadEpisode")]
+    assert "rnRewindToFreedTrial()" in refresh
+    rewind = refresh[refresh.index("function rnRewindToFreedTrial"):]
+    assert "order(next.trial_id) >= order(e.trial_id)" in rewind and '"running"' in rewind

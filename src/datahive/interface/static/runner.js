@@ -865,6 +865,22 @@ function rnFinishTiming(timedOut) {
 
 async function rnRefreshSession() {
   rn.session = await api(`/api/runner/sessions/${rn.session.session_id}`);
+  rnRewindToFreedTrial();
+}
+
+// Deleting the episode of an earlier trial frees that trial again: while nothing is being
+// timed or recorded, the open trial moves back to it so the plan is filled in order.
+function rnRewindToFreedTrial() {
+  const s = rn.session, e = rn.entry, next = s && s.next_trial;
+  if (rn.step !== "trial" || !e || !next || next.trial_id === e.trial_id) return false;
+  const busy = rn.timer.state !== "idle" || ["pending", "running"].includes(auto.state.status);
+  if (busy) return false;
+  const order = (id) => s.plan.findIndex((p) => p.trial_id === id);
+  if (order(next.trial_id) < 0 || order(next.trial_id) >= order(e.trial_id)) return false;
+  rn.entry = next;
+  rnResetTimer();
+  showToast(`Trial #${next.trial_id} is free again, so it is the next one to record.`, { type: "warning", title: "Back to an earlier trial", timeout: 4000 });
+  return true;
 }
 
 async function rnUploadEpisode() {

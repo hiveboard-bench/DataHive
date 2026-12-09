@@ -89,6 +89,7 @@ class CollectSubmitPayload(BaseModel):
     session_id: str
     trial_id: Optional[str] = None
     instruction: Optional[str] = None
+    annotate_later: bool = False
 
 
 class CollectAnnotatingPayload(BaseModel):
@@ -97,6 +98,12 @@ class CollectAnnotatingPayload(BaseModel):
 
 class BulkIdsPayload(BaseModel):
     episode_ids: list[str]
+
+
+class BulkAnnotatePayload(BaseModel):
+    episode_ids: list[str]
+    fields: AnnotatePayload
+    overwrite: bool = False
 
 
 class ProfilePayload(BaseModel):
@@ -365,6 +372,22 @@ def build_router(samples_root: Path) -> APIRouter:
 
         return {"results": bulk_validate_episodes(samples_root, payload.episode_ids)}
 
+    @router.post("/api/episodes/bulk-annotate")
+    def bulk_annotate(payload: BulkAnnotatePayload):
+        """Applies one annotation to several episodes; task, operator and
+        completion time still come from each episode (see
+        annotate.bulk_annotate_episodes). Validates each one afterward."""
+        from datahive.annotate import bulk_annotate_episodes
+
+        fields = payload.fields.model_dump()
+        fields.pop("completion_time_s", None)
+        fields.pop("completion_source", None)
+        results = bulk_annotate_episodes(samples_root, payload.episode_ids, fields, overwrite=payload.overwrite)
+        for r in results:
+            if r["status"] == "annotated":
+                collect_runtime.mark_annotated(r["episode_id"])
+        return {"results": results}
+
     @router.get("/api/episodes/{episode_id}/previous-annotations")
     def list_previous_annotations(episode_id: str, limit: int = 20):
         return {"results": ops.list_recent_annotations(samples_root, exclude_episode_id=episode_id, limit=limit)}
@@ -402,6 +425,10 @@ def build_router(samples_root: Path) -> APIRouter:
             },
             "index": vars(rec) if rec else None,
             "cameras": sorted(paths.videos.keys()),
+            "location": {
+                "folder": str(paths.h5.parent.resolve()),
+                "files": sorted([paths.h5.name, *(v.name for v in paths.videos.values())]),
+            },
             "has_setup_image": paths.setup_jpg.exists(),
             "stats": episode_stats(paths.h5),
             "dataset_info": episode_dataset_info(paths.h5),
@@ -718,6 +745,7 @@ def build_router(samples_root: Path) -> APIRouter:
             "lab_id": progress["lab_id"],
             "platform_id": progress["platform_id"],
             "operator_name": progress["operator_name"],
+            "annotate_later": payload.annotate_later,
         }
         try:
             collect_runtime.submit(task)

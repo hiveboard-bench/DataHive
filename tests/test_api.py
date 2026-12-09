@@ -62,6 +62,8 @@ def test_get_episode_detail_endpoint(samples_root):
     body = resp.json()
     assert body["header"]["episode_id"] == "ep1"
     assert "external" in body["cameras"]
+    assert body["location"]["folder"] == str((samples_root / "sess1" / "episodes").resolve())
+    assert body["location"]["files"] == ["ep1.h5", "ep1_cam_external.mp4"]
 
 
 def test_trajectory_endpoint_respects_max_points(samples_root):

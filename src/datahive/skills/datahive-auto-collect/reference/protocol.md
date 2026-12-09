@@ -21,20 +21,24 @@ State snapshot (`GET /api/collect/state`):
 
 ```json
 {"status": "pending", "task": {...}, "episode_id": null, "started_at": null,
- "aborted": false, "seq": 3, "elapsed_s": null, "annotated_episode_ids": []}
+ "aborted": false, "seq": 3, "elapsed_s": null, "annotated_episode_ids": [],
+ "deferred_episode_ids": []}
 ```
 
 `seq` increments per submitted trial. `annotated_episode_ids` holds the last 50 annotated
-episodes; `finish()` waits for its episode id to appear there.
+episodes; `finish()` waits for its episode id to appear there. A task sent with
+`annotate_later: true` ("Annotate later" in the Runner) skips annotation: `annotating` goes
+straight back to `idle`, the episode id goes into `deferred_episode_ids`, and `finish()` returns
+True at once. The operator annotates these episodes later, in bulk.
 
 ## Endpoints
 
 | method | path | body | effect |
 |---|---|---|---|
 | GET | `/api/collect/state` | | snapshot |
-| POST | `/api/collect/submit` | `{session_id, trial_id?, instruction?}` | queue the next unrecorded trial (or the given one). 422 if the plan is finished, 409 if busy, 404 if no session |
+| POST | `/api/collect/submit` | `{session_id, trial_id?, instruction?, annotate_later?}` | queue the next unrecorded trial (or the given one). 422 if the plan is finished, 409 if busy, 404 if no session |
 | POST | `/api/collect/start` | `{}` | pending → running (409 if nothing queued) |
-| POST | `/api/collect/annotating` | `{episode_id}` | running → annotating |
+| POST | `/api/collect/annotating` | `{episode_id}` | running → annotating (→ idle if the task has `annotate_later`) |
 | POST | `/api/collect/done` | `{}` | annotating → idle |
 | POST | `/api/collect/abort` | `{}` | reset, mark aborted |
 

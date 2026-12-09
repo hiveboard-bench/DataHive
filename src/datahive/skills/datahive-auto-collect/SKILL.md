@@ -29,7 +29,9 @@ browser (Runner)                   datahive interface            robot script
 
 State machine on the server (`collect.py`):
 `idle → pending → running → annotating → idle`. Only one trial at a time. `abort` (browser)
-resets to idle and makes `finish()` return `False`.
+resets to idle and makes `finish()` return `False`. With **Annotate later** ticked in the
+Runner, the annotation step is skipped: `finish()` returns True as soon as the episode is handed
+over, and the operator annotates the batch afterward (Review → "Annotate N pending").
 
 ## Set up, once
 

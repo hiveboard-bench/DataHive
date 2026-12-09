@@ -150,6 +150,8 @@ browser cannot stop your loop mid-trial (only abort between states).
 - `finish(writer, wait_for_annotation=False)` hands over without blocking, so the script can
   run the next reset while the operator annotates; the next `wait_for_task()` still waits until
   the browser is idle again.
+- To record many trials without annotating each one, the operator ticks **Annotate later** in
+  the Runner. Nothing changes in the script: `finish()` returns True right away.
 - `poll_s` (default 0.5 s) is the polling interval.
 
 ## When things go wrong

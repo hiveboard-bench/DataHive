@@ -406,6 +406,9 @@ dl.kv-list {
 }
 dl.kv-list dt { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
 dl.kv-list dd { margin: 0; word-break: break-word; }
+dl.kv-list dd.location-folder { display: flex; align-items: flex-start; gap: 0.5rem; }
+dl.kv-list dd.location-folder code { word-break: break-all; }
+dl.kv-list dd.location-folder .location-copy { flex: none; }
 
 .detail-split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.5rem; align-items: start; margin-bottom: 1.1rem; }
 .detail-split > * { min-width: 0; }
@@ -1223,6 +1226,9 @@ fieldset legend {
 
 
 .upload-overlay-panel { max-width: 560px; }
+.bulk-annotate-panel { max-width: 620px; max-height: 90vh; overflow-y: auto; }
+.bulk-annotate-panel .toggle-control { flex-direction: row; align-items: center; font-weight: 400; }
+.bulk-annotate-panel .toggle-control input { width: auto; }
 .upload-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; margin: 0.8rem 0; }
 .upload-stat { border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem 0.6rem; }
 .upload-stat b { display: block; font-size: 1.2rem; }
@@ -1719,6 +1725,10 @@ button.rn-go:active, button.rn-stop:active { transform: translateY(1px); box-sha
 .auto-field { display: flex; flex-direction: column; gap: 0.35rem; font-weight: 600; font-size: 0.88rem; color: var(--muted); }
 .auto-field small { font-weight: 400; }
 .auto-field textarea { min-height: 5.2rem; resize: vertical; font-weight: 400; }
+.auto-later { display: flex; align-items: flex-start; gap: 0.55rem; margin-top: 0.8rem; cursor: pointer; font-size: 0.88rem; text-align: left; }
+.auto-later input { margin-top: 0.2rem; width: auto; }
+.auto-later span { display: flex; flex-direction: column; gap: 0.1rem; }
+.auto-later small { color: var(--muted); }
 .auto-rec { display: inline-flex; align-items: center; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .auto-foot { display: flex; justify-content: flex-end; gap: 0.6rem; }
 .auto-foot .auto-send { width: 100%; }
@@ -1752,6 +1762,10 @@ button.rn-go.auto-send .rn-btn-main svg { width: 0.95rem; height: 0.95rem; }
 .auto-connect > summary .card-chevron { transition: transform 0.15s; }
 .auto-connect[open] > summary .card-chevron { transform: rotate(90deg); }
 .auto-connect[open] > summary { border-bottom: 1px solid var(--border); }
+.task-episodes .table-scroll { padding: 0.4rem 1.2rem 0.8rem; }
+.task-episodes .trial-table td { vertical-align: middle; }
+.task-episodes code { font-size: 0.8rem; word-break: break-all; }
+.task-episodes-empty { margin: 0; padding: 1rem 1.2rem; }
 .auto-connect-body { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.4fr); gap: 1.4rem; padding: 1.2rem; align-items: start; }
 @media (max-width: 1000px) { .auto-connect-body { grid-template-columns: 1fr; } }
 .auto-connect-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1.1rem; }

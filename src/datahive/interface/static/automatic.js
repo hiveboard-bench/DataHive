@@ -4,6 +4,11 @@
 // then annotated in the Annotate section. State lives on the server (/api/collect/*).
 
 const AUTO_RING_C = 2 * Math.PI * 54;
+const AUTO_LATER_KEY = "datahive-annotate-later";
+
+// "Annotate later": the robot is released as soon as it hands an episode over, and the
+// Runner moves on to the next trial; the episodes are annotated afterward, in bulk.
+function autoAnnotateLater() { return localStorage.getItem(AUTO_LATER_KEY) === "1"; }
 const auto = {
   state: { status: "idle", task: null, episode_id: null, annotated_episode_ids: [] },
   host: null,
@@ -45,7 +50,8 @@ while True:
         # One video per camera in the robot profile.
 ${videos}
 
-    # Opens the episode in Annotate and waits for you to save it.
+    # Opens the episode in Annotate and waits for you to save it
+    # (returns at once when "Annotate later" is on).
     robot.finish(writer)`;
 }
 
@@ -109,7 +115,7 @@ function autoShellHtml(status, bodyHtml, footHtml, bodyCls = "") {
       <div class="auto-title"><h3>Automatic collection</h3><p>Your robot script records this trial</p></div>
       <span class="auto-chip ${st.cls}">${st.label}</span>
     </div>
-    <ol class="auto-flow">${AUTO_FLOW.map((t, i) => `<li class="${i < st.step ? "done" : i === st.step ? "active" : ""}"><b>${i < st.step ? "&#10003;" : i + 1}</b><span>${t}</span></li>`).join("")}</ol>
+    <ol class="auto-flow">${(autoAnnotateLater() ? [...AUTO_FLOW.slice(0, 2), "Annotate later"] : AUTO_FLOW).map((t, i) => `<li class="${i < st.step ? "done" : i === st.step ? "active" : ""}"><b>${i < st.step ? "&#10003;" : i + 1}</b><span>${t}</span></li>`).join("")}</ol>
     <div class="auto-body ${bodyCls}">${bodyHtml}</div>
     <div class="auto-foot">${footHtml}</div>
   </section>`;
@@ -139,10 +145,14 @@ function autoPanelHtml() {
   }
   return autoShellHtml("idle", `
     <div class="auto-trial"><b>#${e.trial_id}</b><span>${escapeHtml(task.name)}</span>${task.timeout ? `<em>${task.timeout} s limit</em>` : ""}</div>
-    <label class="auto-field">Instruction for the robot <small>(optional)</small>
+    <label class="auto-field">Instruction for the robot
       <textarea id="autoInstruction" rows="3" placeholder="Defaults to the task's goal: ${escapeHtml((task.success || "").slice(0, 80))}"></textarea>
+    </label>
+    <label class="auto-later" title="Record the trials one after another, then annotate them all together in Annotate">
+      <input type="checkbox" id="autoLater" ${autoAnnotateLater() ? "checked" : ""}>
+      <span><b>Annotate later</b></span>
     </label>`,
-    `<button type="button" class="rn-go auto-send" id="autoSend"><span class="rn-btn-main"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>Send to robot</span><span class="rn-btn-hint">your script starts recording</span></button>`);
+    `<button type="button" class="rn-go auto-send" id="autoSend"><span class="rn-btn-main"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>Send to robot</span></button>`);
 }
 
 function autoRender() {
@@ -152,7 +162,15 @@ function autoRender() {
   on("autoSend", () => autoPost("/api/collect/submit", {
     session_id: rn.session.session_id, trial_id: rn.entry.trial_id,
     instruction: (document.getElementById("autoInstruction").value.trim() || null),
+    annotate_later: autoAnnotateLater(),
   }));
+  const later = document.getElementById("autoLater");
+  if (later) later.onchange = () => {
+    try { localStorage.setItem(AUTO_LATER_KEY, later.checked ? "1" : "0"); } catch (_) {}
+    const instruction = document.getElementById("autoInstruction").value;
+    autoRender();  // the flow's last step follows the choice
+    document.getElementById("autoInstruction").value = instruction;
+  };
   on("autoAbort", () => autoPost("/api/collect/abort"));
   on("autoSkip", () => autoPost("/api/collect/done"));
   on("autoAnnotate", async () => {
@@ -217,9 +235,13 @@ async function autoPoll() {
     const state = await api("/api/collect/state");
     const finished = before.status === "annotating" && state.status === "idle"
       && before.episode_id && state.annotated_episode_ids.includes(before.episode_id);
+    // Recorded with "Annotate later": the server went straight back to idle.
+    const deferred = auto.polled && before.status !== "idle" && state.status === "idle" && state.episode_id
+      && (state.deferred_episode_ids || []).includes(state.episode_id);
     autoApply(state);
     auto.polled = true;
     if (finished) rnAutoTrialDone(before.episode_id);
+    else if (deferred) { beep(740, 0.18); rnAutoTrialDone(state.episode_id, { deferred: true }); }
   } catch (e) { /* server unreachable; keep last state */ }
 }
 

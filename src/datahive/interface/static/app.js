@@ -28,6 +28,7 @@ const toastContainer = document.getElementById("toastContainer");
 const hubStatusEl = document.getElementById("hubStatus");
 const bulkBar = document.getElementById("bulkBar");
 const bulkCountEl = document.getElementById("bulkCount");
+const bulkAnnotateBtn = document.getElementById("bulkAnnotateBtn");
 const bulkValidateBtn = document.getElementById("bulkValidateBtn");
 const bulkUploadBtn = document.getElementById("bulkUploadBtn");
 const bulkDeleteBtn = document.getElementById("bulkDeleteBtn");
@@ -591,6 +592,7 @@ function updateBulkBar() {
   const n = selectedEpisodes.size;
   bulkCountEl.textContent = `${n} selected`;
   const disabled = n === 0;
+  bulkAnnotateBtn.disabled = disabled;
   bulkValidateBtn.disabled = disabled;
   bulkUploadBtn.disabled = disabled;
   bulkDeleteBtn.disabled = disabled;
@@ -638,8 +640,11 @@ function buildEpisodeRow(ep) {
 
 async function refreshList() {
   const q = encodeURIComponent(searchEl.value || "");
-  const status = encodeURIComponent(statusEl.value || "");
+  // "unannotated" is not an index status: list everything and keep the episodes with no annotation.
+  const unannotatedOnly = statusEl.value === "unannotated";
+  const status = encodeURIComponent(unannotatedOnly ? "" : (statusEl.value || ""));
   let episodes = await api(`/api/episodes?q=${q}&status=${status}`);
+  if (unannotatedOnly) episodes = episodes.filter((e) => !e.annotated);
   if (hideAnnotatedChk && hideAnnotatedChk.checked) {
     episodes = episodes.filter((e) => e.status !== "validated" && e.status !== "uploaded");
   }
@@ -756,6 +761,145 @@ bulkValidateBtn.addEventListener("click", async () => {
     bulkValidateBtn.disabled = false;
     await refreshList();
   }
+});
+
+// --- Bulk annotation: one set of values for every selected episode ---
+
+const BULK_OUTCOMES = ["success", "fail", "timeout", "safety_stop"];
+const BULK_FAILURE_CAUSES = ["grasp_geometry", "kinematic_limit", "perception", "slip", "force_limit", "control_precision", "other"];
+const BULK_SEVERITIES = ["minor", "moderate", "critical"];
+const BULK_STRATEGIES = ["prehensile", "non_prehensile"];
+
+function bulkAnnotateFormHtml() {
+  const annotator = localStorage.getItem(LAST_ANNOTATOR_KEY) || "";
+  return `
+    <div class="field-grid">
+      <label>Operator name <span class="optional-mark">(optional)</span><input name="operator_name" placeholder="Default: each session's operator"></label>
+      <label>${fieldLabel("Annotator name")}<input name="annotator_name" value="${escapeHtml(annotator)}" placeholder="Who is annotating"></label>
+      <label class="full">${fieldLabel("Outcome")}
+        ${segmentedControlHtml("outcome", BULK_OUTCOMES, "", OUTCOME_MEANINGS)}
+      </label>
+      <label class="full" data-bulk-failure style="display:none">${fieldLabel("Failure cause")}
+        <select name="failure_cause">
+          ${BULK_FAILURE_CAUSES.map((c) => `<option value="${c}">${humanize(c)}</option>`).join("")}
+        </select>
+      </label>
+      <label class="full" data-bulk-detail style="display:none">${fieldLabel("Reason")}
+        <input name="failure_cause_detail" placeholder="What happened?">
+      </label>
+      <label class="full" data-bulk-failure style="display:none">Severity <span class="optional-mark">(optional)</span>
+        ${segmentedControlHtml("severity", BULK_SEVERITIES, "", {}, true)}
+      </label>
+      <label>Attempts <input name="n_attempts" type="number" min="0" value="1"></label>
+      <label>Regrasps <input name="n_regrasps" type="number" min="0" value="0"></label>
+      <label class="full">${fieldLabel("Strategy")}
+        ${segmentedControlHtml("strategy", BULK_STRATEGIES, "", STRATEGY_MEANINGS)}
+      </label>
+      <label class="full">Note <span class="optional-mark">(optional)</span>
+        <textarea name="notes" placeholder="Added to every selected episode"></textarea>
+      </label>
+      <label class="toggle-control full">
+        <input type="checkbox" name="overwrite">
+        <span>Replace existing annotations (otherwise already-annotated episodes are skipped)</span>
+      </label>
+    </div>`;
+}
+
+function openBulkAnnotate(ids) {
+  const overlay = document.getElementById("bulkAnnotateOverlay");
+  const form = document.getElementById("bulkAnnotateForm");
+  const confirmBtn = document.getElementById("bulkAnnotateConfirmBtn");
+  document.getElementById("bulkAnnotateTitle").textContent = `Annotate ${ids.length} episode(s)`;
+  form.innerHTML = bulkAnnotateFormHtml();
+  wireSegmentedControls(form);
+
+  const syncFailureFields = () => {
+    const outcome = form.outcome.value;
+    const isFailure = outcome && outcome !== "success";
+    form.querySelectorAll("[data-bulk-failure]").forEach((el) => { el.style.display = isFailure ? "" : "none"; });
+    form.querySelector("[data-bulk-detail]").style.display = isFailure && form.failure_cause.value === "other" ? "" : "none";
+  };
+  form.querySelector('.segmented[data-name="outcome"]').addEventListener("segmentchange", syncFailureFields);
+  form.failure_cause.addEventListener("change", syncFailureFields);
+
+  const close = () => {
+    overlay.classList.add("hidden");
+    confirmBtn.onclick = null;
+    document.getElementById("bulkAnnotateCancelBtn").onclick = null;
+  };
+  document.getElementById("bulkAnnotateCancelBtn").onclick = close;
+
+  confirmBtn.onclick = async () => {
+    const fd = Object.fromEntries(new FormData(form).entries());
+    const problem = !fd.outcome ? "Choose an outcome."
+      : !fd.strategy ? "Choose a strategy."
+      : !(fd.annotator_name || "").trim() ? "Annotator name is required."
+      : (fd.operator_name || "").trim().toLowerCase() === "unassigned" ? "Enter who actually ran the trials, not 'Unassigned'."
+      : (fd.outcome !== "success" && fd.failure_cause === "other" && !(fd.failure_cause_detail || "").trim()) ? "Describe the failure (Reason)."
+      : null;
+    if (problem) { showToast(problem, { type: "error", title: "Cannot annotate" }); return; }
+
+    const isSuccess = fd.outcome === "success";
+    const fields = {
+      operator_name: (fd.operator_name || "").trim() || null,
+      annotator_name: fd.annotator_name.trim(),
+      outcome: fd.outcome,
+      failure_cause: isSuccess ? null : fd.failure_cause,
+      failure_cause_detail: !isSuccess && fd.failure_cause === "other" ? fd.failure_cause_detail.trim() : "",
+      severity: isSuccess || !fd.severity ? null : fd.severity,
+      n_attempts: fd.n_attempts === "" ? null : Number(fd.n_attempts),
+      n_regrasps: fd.n_regrasps === "" ? null : Number(fd.n_regrasps),
+      strategy: fd.strategy,
+      notes: (fd.notes || "").trim(),
+    };
+    confirmBtn.disabled = true;
+    try {
+      const { results } = await api("/api/episodes/bulk-annotate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ episode_ids: ids, fields, overwrite: !!fd.overwrite }),
+      });
+      try { localStorage.setItem(LAST_ANNOTATOR_KEY, fields.annotator_name); } catch (_) {}
+      if (fields.operator_name) { try { localStorage.setItem(LAST_OPERATOR_KEY, fields.operator_name); } catch (_) {} }
+      close();
+
+      const annotated = results.filter((r) => r.status === "annotated");
+      const skipped = results.filter((r) => r.status === "skipped");
+      const failed = results.filter((r) => r.status === "failed");
+      const invalid = annotated.filter((r) => r.validated === false);
+      if (annotated.length) {
+        const extra = skipped.length ? ` ${skipped.length} already annotated, skipped.` : "";
+        showToast(`${annotated.length} episode(s) annotated, ${annotated.length - invalid.length} valid.${extra}`,
+          { type: "success", title: "Bulk annotate", timeout: 5000 });
+      } else if (skipped.length && !failed.length) {
+        showToast(`All ${skipped.length} episode(s) were already annotated. Tick "Replace existing annotations" to overwrite them.`,
+          { type: "error", title: "Nothing annotated" });
+      }
+      const issues = [
+        ...failed.map((r) => `${r.episode_id}: ${r.error}`),
+        ...invalid.map((r) => `${r.episode_id} (saved, not valid): ${r.validation_error}`),
+      ];
+      if (issues.length) {
+        showToast(issues.join("\n\n"), { type: "error", title: `${issues.length} episode(s) need attention`, timeout: 14000 });
+      }
+      annotated.forEach((r) => selectedEpisodes.delete(r.episode_id));
+      if (selectedId && annotated.some((r) => r.episode_id === selectedId) && !isDirty) {
+        await selectEpisode(selectedId);
+      } else {
+        await refreshList();
+      }
+      await renderListStats();
+    } catch (err) {
+      showToast(err.message, { type: "error", title: "Bulk annotate failed" });
+    } finally {
+      confirmBtn.disabled = false;
+    }
+  };
+  overlay.classList.remove("hidden");
+}
+
+bulkAnnotateBtn.addEventListener("click", () => {
+  const ids = Array.from(selectedEpisodes);
+  if (ids.length) openBulkAnnotate(ids);
 });
 
 // Shows what is about to be uploaded (counts, size, problems, diversity) and
@@ -908,6 +1052,19 @@ function overviewSummaryText(data) {
   return `${Object.keys(states).length} state key(s) · ${Object.keys(actions).length} action key(s)`;
 }
 
+// Where the episode lives on disk, with a button to copy the folder path.
+function locationHtml(location) {
+  if (!location) return "";
+  return `
+    <h4 class="overview-section">Location</h4>
+    <dl class="kv-list">
+      <dt>folder</dt>
+      <dd class="location-folder"><code>${escapeHtml(location.folder)}</code>
+        <button type="button" class="rn-mini location-copy" data-copy="${escapeHtml(location.folder)}" title="Copy the folder path">Copy</button></dd>
+      <dt>files</dt><dd>${location.files.map((f) => `<code>${escapeHtml(f)}</code>`).join("<br>")}</dd>
+    </dl>`;
+}
+
 function renderOverview(data) {
   const header = data.header;
   const stats = data.stats || {};
@@ -950,6 +1107,8 @@ function renderOverview(data) {
   ];
 
   return `
+    ${locationHtml(data.location)}
+
     <h4 class="overview-section">Attributes</h4>
     ${kvListHtml(attributes)}
 
@@ -1238,6 +1397,11 @@ async function selectEpisode(episodeId) {
 
   const overviewToggle = document.getElementById("overviewToggle");
   const overviewBody = document.getElementById("overviewBody");
+  overviewBody.querySelectorAll(".location-copy").forEach((btn) => {
+    btn.addEventListener("click", () => navigator.clipboard.writeText(btn.dataset.copy).then(
+      () => { btn.textContent = "Copied \u2713"; window.setTimeout(() => { btn.textContent = "Copy"; }, 1800); },
+      () => showToast("Select the path and copy it manually.", { type: "error", title: "Copy failed" })));
+  });
   overviewToggle.addEventListener("click", () => {
     const nowHidden = !overviewBody.hidden;
     overviewBody.hidden = nowHidden;

@@ -44,6 +44,7 @@ _TYPICAL_SESSION_EPILOG = """\
     [cyan]datahive new-profile[/cyan]           [dim]# once per robot, then fill the file in[/dim]
     [cyan]datahive check[/cyan]    <episode_id> [dim]# pre-annotation check (frames, Hz, MP4s)[/dim]
     [cyan]datahive annotate[/cyan] <episode_id> [dim]# fill outcome/failure cause/strategy[/dim]
+    [cyan]datahive bulk-annotate[/cyan] --session S [dim]# annotate many episodes at once[/dim]
     [cyan]datahive validate[/cyan] <episode_id> [dim]# local schema + profile checks[/dim]
     [cyan]datahive upload[/cyan]   <episode_id> [dim]# upload one episode to the Hub[/dim]
     [cyan]datahive install-skill[/cyan]         [dim]# optional: AI-assistant skills for this project[/dim]
@@ -361,6 +362,107 @@ def annotate(
         typer.echo(str(e), err=True)
         raise typer.Exit(1)
     typer.echo(f"Annotation saved for episode '{episode_id}'.")
+
+
+@app.command("bulk-annotate")
+def bulk_annotate(
+    episode_ids: Optional[List[str]] = typer.Argument(None, help="Episodes to annotate (or use --session / --all / --sheet)"),
+    samples: Optional[str] = SAMPLES_OPTION,
+    session: Optional[str] = typer.Option(None, "--session", help="Every episode of this session"),
+    all_episodes: bool = typer.Option(False, "--all", help="Every episode under samples/"),
+    sheet: Optional[Path] = typer.Option(None, "--sheet", help="CSV with per-episode values (episode_id + any annotation columns)"),
+    template: Optional[Path] = typer.Option(None, "--template", help="Write a CSV sheet for the selected episodes to fill in, then exit"),
+    outcome: Optional[str] = typer.Option(None, help="Applied to every episode"),
+    failure_cause: Optional[str] = typer.Option(None),
+    failure_cause_detail: Optional[str] = typer.Option(None),
+    severity: Optional[str] = typer.Option(None),
+    n_attempts: Optional[int] = typer.Option(None),
+    n_regrasps: Optional[int] = typer.Option(None),
+    stage_reached: Optional[int] = typer.Option(None),
+    strategy: Optional[str] = typer.Option(None),
+    attachment_id: Optional[str] = typer.Option(None, help="Default: the task each episode was recorded for"),
+    operator_name: Optional[str] = typer.Option(None, help="Default: the operator of each episode's Runner session"),
+    annotator_name: Optional[str] = typer.Option(None),
+    notes: Optional[str] = typer.Option(None),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Replace existing annotations instead of skipping them"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation"),
+):
+    """Annotates many episodes in one go: the same values for all of them
+    (flags), per-episode values from a CSV sheet (--sheet), or both (the
+    sheet wins). Already-annotated episodes are skipped unless --overwrite.
+    Task, operator and completion time default to each episode's own."""
+    from datahive.annotate import (
+        bulk_annotate_episodes,
+        is_annotated,
+        read_annotation_sheet,
+        write_annotation_sheet,
+    )
+
+    root = _samples_opt(samples)
+    fields = {
+        "outcome": outcome, "failure_cause": failure_cause, "failure_cause_detail": failure_cause_detail,
+        "severity": severity, "n_attempts": n_attempts, "n_regrasps": n_regrasps,
+        "stage_reached": stage_reached, "strategy": strategy, "attachment_id": attachment_id,
+        "operator_name": operator_name, "annotator_name": annotator_name, "notes": notes,
+    }
+    try:
+        per_episode = read_annotation_sheet(sheet) if sheet else {}
+        ids: list[str] = list(episode_ids or [])
+        if session or all_episodes:
+            ids += [e.episode_id for e in ops.list_episodes(root) if all_episodes or e.session_id == session]
+        if not ids and sheet:
+            ids = list(per_episode)
+        if not ids and not (episode_ids or session or all_episodes or sheet):
+            typer.echo("Choose the episodes: give their ids, --session SESSION, --all or --sheet FILE.", err=True)
+            raise typer.Exit(1)
+        ids = list(dict.fromkeys(ids))
+        if not overwrite:
+            already = [i for i in ids if is_annotated(root, i)]
+            ids = [i for i in ids if i not in already]
+            if already:
+                typer.echo(f"Skipping {len(already)} already-annotated episode(s) (use --overwrite to replace them).")
+        if not ids:
+            typer.echo("No episodes to annotate.")
+            return
+
+        if template:
+            n = write_annotation_sheet(root, ids, template, fields)
+            typer.echo(f"Wrote {n} row(s) to {template}. Fill it in, then run: datahive bulk-annotate --sheet {template}")
+            return
+
+        missing_outcome = [i for i in ids if not (per_episode.get(i, {}).get("outcome") or outcome)]
+        if missing_outcome:
+            typer.echo(
+                f"{len(missing_outcome)} episode(s) have no outcome (pass --outcome or fill the sheet), "
+                f"e.g. {', '.join(missing_outcome[:3])}.", err=True,
+            )
+            raise typer.Exit(1)
+
+        if not yes:
+            typer.confirm(f"Annotate {len(ids)} episode(s)?", abort=True)
+        results = bulk_annotate_episodes(root, ids, fields, per_episode=per_episode, overwrite=overwrite)
+    except DatahiveError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
+
+    table = Table(box=box.ROUNDED, header_style="bold cyan", border_style="dim")
+    table.add_column("Episode ID", style="bold white")
+    table.add_column("Result")
+    table.add_column("Details", style="dim", overflow="fold")
+    for r in results:
+        if r["status"] == "annotated":
+            label = "[green]annotated, valid[/green]" if r["validated"] else "[yellow]annotated, not valid[/yellow]"
+            table.add_row(r["episode_id"], label, r["validation_error"] or "")
+        elif r["status"] == "skipped":
+            table.add_row(r["episode_id"], "[dim]skipped[/dim]", r["error"] or "")
+        else:
+            table.add_row(r["episode_id"], "[red]failed[/red]", r["error"] or "")
+    Console().print(table)
+    n_ok = sum(r["status"] == "annotated" for r in results)
+    n_failed = sum(r["status"] == "failed" for r in results)
+    typer.echo(f"{n_ok} annotated, {n_failed} failed, {len(results) - n_ok - n_failed} skipped.")
+    if n_failed:
+        raise typer.Exit(1)
 
 
 def format_preflight(summary: dict) -> str:

@@ -602,6 +602,58 @@ function rnModeToggleHtml(busy) {
   return `<form id="rnModeForm" class="rn-mode">${segmentedControlHtml("session_mode", ["manual", "automatic"], s.mode, RN_MODE_TITLES, false)}</form>`;
 }
 
+const RN_ICON_LIST = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="6" x2="20" y2="6"></line><line x1="9" y1="12" x2="20" y2="12"></line><line x1="9" y1="18" x2="20" y2="18"></line><circle cx="4.5" cy="6" r="1"></circle><circle cx="4.5" cy="12" r="1"></circle><circle cx="4.5" cy="18" r="1"></circle></svg>`;
+
+// Collapsible list of this session's recorded trials for one task, to annotate or delete them quickly.
+function rnTaskEpisodesHtml(attachmentId, busy) {
+  const items = rn.session.plan.filter((p) => p.attachment_id === attachmentId && (p.episode || p.row));
+  const toAnnotate = items.filter((p) => p.episode && !p.annotated).length;
+  const rows = items.map((p) => {
+    const eid = p.episode ? escapeHtml(p.episode.episode_id) : "";
+    const outcome = p.row
+      ? `<span class="outcome-badge outcome-${escapeHtml(p.row.outcome)}">${escapeHtml(humanize(p.row.outcome))}</span>`
+      : `<span class="rn-muted">not annotated</span>`;
+    const actions = [
+      p.episode ? `<button type="button" class="rn-mini" data-annotate="${eid}">${p.row ? "Open" : "Annotate"}</button>` : "",
+      rnIconBtn(`data-delete-trial="${p.trial_id}" ${busy ? "disabled" : ""}`, RN_ICON_TRASH, p.episode ? "Delete episode" : "Remove trial", "danger"),
+    ].join("");
+    return `<tr><td><b>#${p.trial_id}</b></td><td><code>${eid || "&ndash;"}</code></td><td>${outcome}</td>
+      <td>${rnEpisodeBadgeHtml(p)}</td><td class="rn-right"><div class="rn-row-actions">${actions}</div></td></tr>`;
+  }).join("");
+  const summary = items.length
+    ? `${items.length} recorded${toAnnotate ? ` &middot; ${toAnnotate} to annotate` : ""}`
+    : "None recorded yet";
+  return `<details class="rn-card auto-connect task-episodes" id="rnTaskEpisodes" ${rn.taskEpisodesOpen ? "open" : ""}>
+    <summary><span class="auto-connect-icon">${RN_ICON_LIST}</span><span class="auto-connect-title"><b>Episodes for this task</b><small>${summary}</small></span><span class="card-chevron" aria-hidden="true">&#8250;</span></summary>
+    ${rows ? `<div class="table-scroll"><table class="trial-table"><thead><tr><th>#</th><th>Episode</th><th>Outcome</th><th>Status</th><th class="rn-right">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
+           : `<p class="rn-muted task-episodes-empty">Episodes you record for this task show up here.</p>`}
+  </details>`;
+}
+
+function rnWireTaskEpisodes() {
+  const box = document.getElementById("rnTaskEpisodes");
+  if (!box) return;
+  box.addEventListener("toggle", () => { rn.taskEpisodesOpen = box.open; });
+  box.querySelectorAll("[data-annotate]").forEach((b) => (b.onclick = async () => { showView("annotate"); await selectEpisode(b.dataset.annotate); }));
+  box.querySelectorAll("[data-delete-trial]").forEach((b) => (b.onclick = async () => {
+    const entry = rn.session.plan.find((p) => p.trial_id === b.dataset.deleteTrial);
+    if (!entry) return;
+    const what = entry.episode ? `episode ${entry.episode.episode_id} (trial #${entry.trial_id})` : `trial #${entry.trial_id}`;
+    if (!confirm(`Delete ${what}? The trial goes back to the plan to be recorded again. An uploaded episode is also removed from the Hub.`)) return;
+    b.disabled = true;
+    try {
+      if (entry.episode) await api(`/api/episodes/${encodeURIComponent(entry.episode.episode_id)}`, { method: "DELETE" });
+      if (entry.row) await api(`/api/runner/sessions/${encodeURIComponent(rn.session.session_id)}/trials/${entry.trial_id}`, { method: "DELETE" });
+      await rnRefreshSession();
+      showToast(`Deleted ${what}.`, { type: "success", title: "Deleted", timeout: 3000 });
+      rnRender();
+    } catch (err) {
+      b.disabled = false;
+      showToast(err.message, { type: "error", title: "Delete failed" });
+    }
+  }));
+}
+
 function rnAutomaticTrialHtml() {
   const s = rn.session, e = rn.entry, task = rnTask(e.attachment_id);
   const sameTask = s.plan.filter((p) => p.attachment_id === e.attachment_id);
@@ -623,6 +675,7 @@ function rnAutomaticTrialHtml() {
       <div id="rnAutoHost"></div>
     </div>
     ${autoSnippetHtml(false)}
+    ${rnTaskEpisodesHtml(e.attachment_id, busy)}
     <div class="rn-bottombar"><button type="button" id="rnBack" ${busy ? "disabled" : ""}>&larr; Back to plan</button></div>
   </div>`;
 }
@@ -866,7 +919,7 @@ function rnWireTrial() {
   rnWireModeToggle();
   document.getElementById("rnBack").onclick = () => { rn.step = "task"; rnRender(); };
   rnWireUpload();
-  if (rn.session.mode === "automatic") { autoMount(document.getElementById("rnAutoHost")); autoWireSnippet(); return; }
+  if (rn.session.mode === "automatic") { autoMount(document.getElementById("rnAutoHost")); autoWireSnippet(); rnWireTaskEpisodes(); return; }
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
   on("rnStart", rnStartCountdown);
   on("rnCancel", () => { rnResetTimer(); rnRender(); });
@@ -894,8 +947,14 @@ function rnEpisodeActionsHtml(p) {
   return `<div class="rn-row-actions">${buttons.join("")}</div>`;
 }
 
+// Episodes recorded in this session (e.g. with "Annotate later") that still need an annotation.
+function rnPendingAnnotation() {
+  return rn.session.plan.filter((p) => p.episode && !p.annotated).map((p) => p.episode.episode_id);
+}
+
 function rnReviewHtml() {
   const s = rn.session;
+  const pending = rnPendingAnnotation();
   const rows = s.plan.filter((p) => p.recorded || p.episode).map((p) => `
     <tr><td><b>${p.trial_id}</b></td><td>${escapeHtml(rnTask(p.attachment_id).name)}</td>
     <td>${p.row ? `<span class="outcome-badge outcome-${escapeHtml(p.row.outcome)}">${escapeHtml(humanize(p.row.outcome))}</span>` : `<span class="rn-muted">not annotated</span>`}</td>
@@ -912,6 +971,7 @@ function rnReviewHtml() {
     </section>
     <div class="rn-toolbar">
       <button type="button" id="rnToPlan">&larr; Back to plan</button>
+      ${pending.length ? `<button type="button" class="rn-cta" id="rnAnnotatePending" title="Select them in Annotate and annotate them together">Annotate ${pending.length} pending &rarr;</button>` : ""}
       <span class="rn-spacer"></span>
       ${s.n_episodes_valid ? `<a href="/api/runner/sessions/${encodeURIComponent(s.session_id)}/trials.csv" class="rn-link"><button type="button">Download trials_${escapeHtml(s.session_id)}.csv (${s.n_episodes_valid} valid)</button></a>` : `<span class="rn-muted" style="font-size:0.85rem">The trials CSV can be downloaded once an episode is valid</span>`}
       
@@ -943,6 +1003,15 @@ function rnWireGlobalReview() {
 
 function rnWireReview() {
   document.getElementById("rnToPlan").onclick = () => { rn.step = "task"; rnRender(); };
+  const pendingBtn = document.getElementById("rnAnnotatePending");
+  if (pendingBtn) pendingBtn.onclick = async () => {
+    const ids = rnPendingAnnotation();
+    showView("annotate");
+    selectedEpisodes.clear();
+    ids.forEach((id) => selectedEpisodes.add(id));
+    await refreshList();
+    openBulkAnnotate(ids);
+  };
   rn.root.querySelectorAll("[data-annotate]").forEach((b) => (b.onclick = async () => { showView("annotate"); await selectEpisode(b.dataset.annotate); }));
   rn.root.querySelectorAll("[data-complete]").forEach((b) => (b.onclick = () => {
     const entry = rn.session.plan.find((p) => p.trial_id === b.dataset.complete);
@@ -994,7 +1063,10 @@ window.addEventListener("viewchange", async (e) => {
   if (e.detail.view !== "runner") return;
   // Opening the Runner always starts on the plans list, unless a trial is being timed or recorded.
   const busy = ["countdown", "running"].includes(rn.timer.state) || ["pending", "running"].includes(auto.state.status);
-  if (!busy) { rn.session = null; rn.entry = null; rn.step = "setup"; rnResetTimer(); rnCloseModal(); }
+  // Coming back on our own after an automatic trial was annotated keeps the session open.
+  const returning = rn.returningFromAnnotate;
+  rn.returningFromAnnotate = false;
+  if (!busy && !returning) { rn.session = null; rn.entry = null; rn.step = "setup"; rnResetTimer(); rnCloseModal(); }
   try {
     if (!rn.loaded) await rnLoad();
     else {
@@ -1022,10 +1094,27 @@ document.addEventListener("keydown", (event) => {
 });
 
 // Called by automatic.js when the annotation of an automatically recorded episode was saved.
-async function rnAutoTrialDone(episodeId) {
+// With { deferred: true } the episode was recorded with "Annotate later" and is not annotated yet.
+async function rnAutoTrialDone(episodeId, { deferred = false } = {}) {
   if (!rn.session) return;
   try { await rnRefreshSession(); } catch (e) { return; }
-  showToast(`Episode ${episodeId} annotated. Open the Runner for the next trial.`, { type: "success", title: "Trial recorded", timeout: 4000 });
+  if (deferred) {
+    const left = rn.session.plan.filter((p) => p.recorded && !p.annotated).length;
+    showToast(`Episode ${episodeId} recorded (${left} to annotate).${rn.session.next_trial ? " Next trial is ready." : ""}`,
+      { type: "success", title: "Trial recorded", timeout: 4000 });
+    if (rn.step === "trial" && rn.session.mode === "automatic") {
+      if (rn.session.next_trial) rnOpenTrial(rn.session.next_trial);
+      else { rn.step = "review"; rnRender(); }
+    } else if (rn.loaded) rnRender();
+    return;
+  }
+  // Annotate was opened automatically for this episode: go straight back to the Runner.
+  if (rn.session.mode === "automatic" && document.body.dataset.view === "annotate") {
+    rn.returningFromAnnotate = true;
+    rn.step = "trial";
+    showView("runner");
+  }
+  showToast(`Episode ${episodeId} annotated.${rn.session.next_trial ? " Next trial is ready." : ""}`, { type: "success", title: "Trial recorded", timeout: 4000 });
   if (rn.step === "trial" && rn.session.mode === "automatic") {
     if (rn.session.next_trial) rnOpenTrial(rn.session.next_trial);
     else { rn.step = "review"; rnRender(); }

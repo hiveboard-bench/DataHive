@@ -24,6 +24,7 @@ datahive new-profile          # writes samples/robot_profile.yaml -- fill in ONC
 # ... record episodes into samples/{session}/episodes/{episode}.h5 + .mp4 ...
 datahive check <episode_id>   # pre-annotation health check (frames, Hz, MP4s)
 datahive annotate <episode_id>
+datahive bulk-annotate --session <session_id> ...   # many episodes at once
 datahive validate <episode_id>
 datahive upload <episode_id>
 datahive sync                 # reconcile all of samples/ with the Hub
@@ -38,7 +39,7 @@ Opening the interface shows a start screen with two sections, plus an About and 
 
 - **Runner** – runs HiveBoard trials. Create a session (operator and date; the lab ID comes from `datahive init` and the platform ID from the robot profile), generate the trial plan (5 trials for each chosen task, shuffled or ordered), then run each trial in one of two modes, switchable at any time:
   - **Manual**: 5 s countdown, stopwatch, sounds and automatic timeout in the browser (Space starts and stops), then record the outcome and **upload the HDF5 file and one video per camera in the robot profile**. The trial counts as valid only when all of them are uploaded and the episode passes validation.
-  - **Automatic**: send the trial to your robot script (below). It records the episode, and you annotate it in the Annotate section, which opens on that episode.
+  - **Automatic**: send the trial to your robot script (below). It records the episode, and you annotate it in the Annotate section, which opens on that episode. Tick **Annotate later** to record trials one after another without annotating each. The Runner moves straight to the next trial, and Review offers **Annotate N pending** to annotate the batch at once.
 - **Annotate** – review recorded episodes, annotate them, validate the data, and upload it to the Hub.
 
 Robot side of automatic mode:
@@ -55,6 +56,23 @@ while True:
 ```
 
 Trials are saved as rows of `samples/<session_id>/trials_<session_id>.csv`; all times are stored in UTC.
+
+## Annotating many episodes at once
+
+Record a batch first, then annotate it in one step. Episodes that already have an annotation are
+skipped unless you pass `--overwrite`. Each episode keeps the task it was recorded for and the
+operator of its Runner session, and its completion time comes from its own recording.
+
+- **GUI**: tick the episodes in the Annotate list (or a whole day), then press **Annotate** in the
+  selection bar. The values you enter go to every selected episode.
+- **CLI, same values for all**:
+  `datahive bulk-annotate --session S --outcome success --strategy prehensile --annotator-name ANN`
+  (or list episode ids, or use `--all`).
+- **CLI, per-episode values**: `datahive bulk-annotate --session S --template labels.csv` writes one row
+  per unannotated episode. Fill in the outcomes and failure causes, then run
+  `datahive bulk-annotate --sheet labels.csv`. Flags given with `--sheet` fill the blank cells.
+
+Each episode is validated after it is annotated. A bad episode is reported and does not stop the batch.
 
 ## Optional force–torque data
 

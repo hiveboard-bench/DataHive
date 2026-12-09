@@ -16,7 +16,7 @@
     } catch (e) { /* localStorage unavailable -- fall back to OS preference via CSS */ }
   })();
 </script>
-<link rel="stylesheet" href="/style.css?v=83">
+<link rel="stylesheet" href="/style.css?v=86">
 </head>
 <body>
   <header>
@@ -79,6 +79,7 @@
         <div class="filter-row">
           <select id="statusFilter">
             <option value="">All statuses</option>
+            <option value="unannotated">Unannotated</option>
             <option value="recorded">Recorded</option>
             <option value="validated">Validated</option>
             <option value="uploaded">Uploaded</option>
@@ -96,6 +97,10 @@
       <div id="list" class="episode-list"></div>
       <div id="bulkBar" class="bulk-bar">
         <span id="bulkCount">0 selected</span>
+        <button id="bulkAnnotateBtn" class="btn-icon" title="Annotate selected with the same values" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+          <span>Annotate</span>
+        </button>
         <button id="bulkValidateBtn" class="btn-icon" title="Validate selected" disabled>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
           <span>Validate</span>
@@ -249,6 +254,19 @@
     </div>
   </div>
 
+  <div id="bulkAnnotateOverlay" class="overlay hidden">
+    <div class="overlay-panel bulk-annotate-panel">
+      <div class="overlay-header"><h2 id="bulkAnnotateTitle">Annotate selected episodes</h2></div>
+      <p class="profile-intro">The same values go to every selected episode. Each one keeps the task it was recorded for,
+        and its completion time comes from its own recording. A blank operator uses each session's operator.</p>
+      <form id="bulkAnnotateForm" class="validate-form"></form>
+      <div class="upload-actions">
+        <button id="bulkAnnotateCancelBtn" type="button">Cancel</button>
+        <button id="bulkAnnotateConfirmBtn" type="button" class="primary">Annotate</button>
+      </div>
+    </div>
+  </div>
+
   <div id="taskOverlay" class="overlay hidden">
     <div class="overlay-panel task-overlay-panel">
       <div class="overlay-header">
@@ -342,9 +360,9 @@
       }
     }
   </script>
-  <script src="/app.js?v=52"></script>
-  <script src="/runner.js?v=36"></script>
-  <script src="/automatic.js?v=8"></script>
+  <script src="/app.js?v=55"></script>
+  <script src="/runner.js?v=38"></script>
+  <script src="/automatic.js?v=11"></script>
   <script src="/guide.js?v=2"></script>
   <script src="/nav.js?v=4"></script>
 </body>

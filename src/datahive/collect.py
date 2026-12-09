@@ -10,6 +10,11 @@ The browser (Collect view) and a robot script share a small state machine on
   episode with EpisodeWriter, then reports it (finish).
 * The browser shows the recorded episode for annotation; saving the annotation
   releases the robot script and returns to idle.
+
+A task submitted with `annotate_later` skips the annotation step: handing over
+its episode (`annotating`) goes straight back to idle and releases the robot
+script at once, so trials can be recorded one after another and annotated in
+bulk afterward. Such episodes are listed in `deferred_episode_ids`.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ class CollectRuntime:
         self._lock = threading.Lock()
         self._state: dict[str, Any] = self._fresh()
         self._annotated: list[str] = []
+        self._deferred: list[str] = []
 
     @staticmethod
     def _fresh() -> dict[str, Any]:
@@ -47,6 +53,7 @@ class CollectRuntime:
             s = {k: v for k, v in self._state.items() if not k.startswith("_")}
             s["elapsed_s"] = round(time.monotonic() - self._state["_t0"], 2) if self._state["_t0"] else None
             s["annotated_episode_ids"] = list(self._annotated)
+            s["deferred_episode_ids"] = list(self._deferred)
             return s
 
     def submit(self, task: dict[str, Any]) -> None:
@@ -67,6 +74,10 @@ class CollectRuntime:
         with self._lock:
             if self._state["status"] not in ("running", "pending"):
                 raise CollectError(f"Cannot move to annotating from '{self._state['status']}'.")
+            if (self._state["task"] or {}).get("annotate_later"):
+                self._deferred = (self._deferred + [episode_id])[-50:]
+                self._state = {**self._fresh(), "seq": self._state["seq"], "episode_id": episode_id}
+                return
             self._state.update(status="annotating", episode_id=episode_id, _t0=None)
 
     def mark_annotated(self, episode_id: str) -> bool:
@@ -140,7 +151,9 @@ class CollectClient:
 
     def finish(self, writer, *, wait_for_annotation: bool = True, timeout_s: float | None = None) -> bool:
         """Closes the episode, hands it to the browser for annotation and (by
-        default) blocks until it is saved. Returns False if the operator aborted."""
+        default) blocks until it is saved. Returns False if the operator aborted.
+        A trial sent with "Annotate later" returns True at once: the episode is
+        annotated afterward, in bulk."""
         writer.close()
         episode_id = writer.episode_id
         self._request("POST", "/api/collect/annotating", {"episode_id": episode_id})
@@ -150,7 +163,7 @@ class CollectClient:
         try:
             while True:
                 st = self.state()
-                if episode_id in st["annotated_episode_ids"]:
+                if episode_id in st["annotated_episode_ids"] or episode_id in st.get("deferred_episode_ids", []):
                     return True
                 if st.get("aborted") or st["status"] == "idle":
                     return False

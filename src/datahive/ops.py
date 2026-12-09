@@ -276,6 +276,7 @@ class EpisodeStatus:
     duration_s: float | None = None
     remote: bool | None = None
     missing: list[str] | None = None
+    annotated: bool = False  # has a row in its session's trials.csv
 
 
 def list_episodes(
@@ -306,6 +307,14 @@ def list_episodes(
         except Exception:
             return None
 
+    trial_ids_by_session: dict[str, set[str]] = {}
+
+    def _annotated(rec) -> bool:
+        if rec.session_id not in trial_ids_by_session:
+            rows = read_rows(trials_csv_path(samples_root, rec.session_id))
+            trial_ids_by_session[rec.session_id] = {r.get("trial_id") for r in rows}
+        return bool(rec.trial_id) and rec.trial_id in trial_ids_by_session[rec.session_id]
+
     out = []
     for r in records:
         out.append(
@@ -321,6 +330,7 @@ def list_episodes(
                 duration_s=r.duration_s,
                 remote=(r.episode_id in remote_ids) if remote_ids is not None else None,
                 missing=_missing(r),
+                annotated=_annotated(r),
             )
         )
     return out

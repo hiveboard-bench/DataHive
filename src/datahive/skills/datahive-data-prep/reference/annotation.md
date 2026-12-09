@@ -14,6 +14,18 @@ datahive annotate <episode_id> --non-interactive --outcome success --attachment-
   --strategy prehensile --operator-name "OPERATOR_NAME" --annotator-name "ANNOTATOR_NAME"
 ```
 
+For many episodes, use `datahive bulk-annotate` (or tick episodes in the GUI and press **Annotate**).
+It skips episodes that are already annotated unless `--overwrite` is given. Task, operator and completion
+time default to each episode's own values.
+
+```bash
+datahive bulk-annotate --session SESSION --template labels.csv   # one row per unannotated episode
+# the user fills in outcome / failure_cause per row, then:
+datahive bulk-annotate --sheet labels.csv --annotator-name "ANNOTATOR_NAME"
+```
+
+The rule above still applies: the user decides the outcomes in the sheet.
+
 ## Columns
 
 `trial_id, lab_id, platform_id, attachment_id, date, operator_name, outcome, failure_cause,

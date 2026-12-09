@@ -181,6 +181,51 @@ def test_collect_end_to_end_with_robot_client(client, samples_root, filled_profi
     assert progress["n_recorded"] == 1 and progress["next_trial"]["trial_id"] == "2"
 
 
+def test_annotate_later_releases_robot_without_annotation():
+    rt = CollectRuntime()
+    rt.submit({"trial_id": "1", "annotate_later": True})
+    rt.start()
+    rt.annotating("ep1")
+    s = rt.snapshot()
+    assert s["status"] == "idle" and s["episode_id"] == "ep1"
+    assert s["deferred_episode_ids"] == ["ep1"] and s["annotated_episode_ids"] == []
+    rt.submit({"trial_id": "2"})  # the next trial can be sent right away
+    assert rt.snapshot()["status"] == "pending"
+
+
+def test_annotate_later_records_trials_in_a_row(client, samples_root, filled_profile):
+    sid = client.post("/api/runner/sessions", json={"operator_name": "Op", "lab_id": "lab_test", "platform_id": "rig-01",
+                                                    "attachment_ids": ["valve_ball"], "per_task": 3}).json()["session_id"]
+    robot = CollectClient(samples_root, request=_requester(client), poll_s=0.01)
+    recorded = []
+    for _ in range(3):
+        assert client.post("/api/collect/submit", json={"session_id": sid, "annotate_later": True}).status_code == 200
+        task = robot.wait_for_task(timeout_s=2)
+        assert task["annotate_later"] is True
+        episode_id = f"ep_t{task['trial_id']}"
+        make_episode(samples_root, sid, episode_id, trial_id=task["trial_id"], profile=filled_profile)
+        class W:
+            def close(self): pass
+        w = W()
+        w.episode_id = episode_id
+        assert robot.finish(w, timeout_s=2) is True  # returns at once: no annotation needed
+        assert client.get("/api/collect/state").json()["status"] == "idle"
+        recorded.append(episode_id)
+
+    progress = client.get(f"/api/runner/sessions/{sid}").json()
+    assert progress["complete"] and progress["n_recorded"] == 3
+    assert not any(p["annotated"] for p in progress["plan"])
+
+    # Then annotate them all at once.
+    resp = client.post("/api/episodes/bulk-annotate", json={"episode_ids": recorded, "fields": {
+        "outcome": "success", "strategy": "prehensile", "annotator_name": "Ann"}})
+    results = resp.json()["results"]
+    assert [r["status"] for r in results] == ["annotated"] * 3, results
+    rows = read_rows(trials_csv_path(samples_root, sid))
+    assert {r["operator_name"] for r in rows} == {"Op"}  # from the Runner session
+    assert all(p["annotated"] for p in client.get(f"/api/runner/sessions/{sid}").json()["plan"])
+
+
 def test_abort_releases_the_waiting_robot(client, samples_root):
     sid = client.post("/api/runner/sessions", json={"operator_name": "Op", "lab_id": "l", "platform_id": "p",
                                                     "attachment_ids": ["valve_ball"], "per_task": 1}).json()["session_id"]
@@ -786,12 +831,22 @@ def test_review_table_separates_the_status_badge_from_compact_actions(client):
 
 def test_review_tables_stay_inside_their_card(client):
     js = client.get("/runner.js").text
-    assert js.count('<div class="table-scroll">') == 2 and 'class="view-inner rn-wide"' in js
+    # Review, global review and the automatic trial's "Episodes for this task" list.
+    assert js.count('<div class="table-scroll">') == 3 and 'class="view-inner rn-wide"' in js
     body = js[js.index("function rnGlobalReviewHtml"):js.index("function rnWireGlobalReview")]
     assert 'class="rn-mini" data-open' in body and 'class="rn-row-actions"' in body
     css = client.get("/style.css").text
     assert ".table-scroll { overflow: visible; }" in css and "overflow-x: auto" not in css[css.index(".table-scroll"):css.index(".table-scroll") + 60]
     assert "white-space: nowrap" in css and ".rn-wide { max-width: 1060px; }" in css
+
+
+def test_automatic_trial_lists_the_task_episodes(client):
+    js = client.get("/runner.js").text
+    trial = js[js.index("function rnAutomaticTrialHtml"):js.index("function rnUploadItems")]
+    assert "${autoSnippetHtml(false)}\n    ${rnTaskEpisodesHtml(e.attachment_id, busy)}" in trial
+    panel = js[js.index("function rnTaskEpisodesHtml"):js.index("function rnAutomaticTrialHtml")]
+    assert "p.attachment_id === attachmentId" in panel and "data-annotate" in panel and "data-delete-trial" in panel
+    assert "rnWireTaskEpisodes();" in js
 
 
 def test_save_profile_button_is_on_the_right(client):

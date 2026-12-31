@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -593,19 +594,46 @@ def test_web_interface_last_completed_stage_under_strategy(samples_root):
     assert '<label id="stageField" class="full" style="${composed ? "" : "display:none"}">' in js
     assert '<select name="stage_reached"' in js
 
-    # Verify registry returns stages for all 4 composed-assembly tasks
+    # Drawer and shock absorber stages are checked against the fallback below.
     resp = client.get("/api/attachments")
     assert resp.status_code == 200
     att = resp.json()
     assert len(att) == 13
     assert att["button"]["stages"] == ["Open cover", "Press button"]
     assert att["lock"]["stages"] == ["Grasp key", "Insert key vertically", "Rotate to unlock"]
-    assert att["drawer"]["stages"] == ["Grasp handle", "Pull open", "Push closed"]
-    assert att["shock_absorber"]["stages"] == ["Grasp pin", "Align with hole", "Insert fully"]
     assert att["valve_ball"]["composed_assembly"] is False
     assert att["valve_ball"]["stages"] is None
     assert att["peg_insertion"]["composed_assembly"] is False
     assert att["peg_insertion"]["stages"] is None
+
+
+@pytest.mark.parametrize("task_id, timeout, stages, goal, reset", [
+    ("drawer", 120, ["Grasp drawer", "Align with housing", "Insert fully"],
+     "drawer completely removed", "Remove the drawer completely"),
+    ("shock_absorber", 180, ["Grasp loose part", "Align its hole with the pin", "Insert part fully onto pin"],
+     "align its hole with the fixed pin", "Remove the loose part from the pin"),
+])
+def test_insertion_tasks_and_annotation_fallback(samples_root, task_id, timeout, stages, goal, reset):
+    client = _client(samples_root)
+    task = client.get("/api/attachments").json()[task_id]
+    assert task["composed_assembly"] and task["n_stages"] == 3
+    assert task["timeout"] == timeout
+    assert task["stages"] == stages
+    assert goal in task["success"] and reset in task["reset"]
+    # A local registry can omit stages. The annotation fallback must agree.
+    assert f"{task_id}: {json.dumps(stages)}" in client.get("/app.js").text
+
+
+def test_review_keeps_saved_stage_separate_from_current_instructions(samples_root, filled_profile):
+    make_episode(samples_root, "sess", "ep", profile=filled_profile)
+    write_valid_annotation(samples_root, "sess", "trial-1", attachment_id="drawer", composed_assembly=True,
+                           outcome="fail", stage_reached=2, notes="Open-and-close trial")
+    client = _client(samples_root)
+    row = client.get("/api/episodes/ep").json()["annotation"]
+    assert row["stage_reached"] == "2" and row["notes"] == "Open-and-close trial"
+    js = client.get("/app.js").text
+    assert 'review ? `Stage ${v}`' in js
+    assert "Current stages" in js and "open-and-close" in js
 
 
 def test_web_interface_hide_annotated_below_filter(samples_root):

@@ -298,8 +298,8 @@ function setSegmentedValue(form, name, value) {
 const COMPOSED_TASK_STAGES = {
   button: ["Open cover", "Press button"],
   lock: ["Grasp key", "Insert key vertically", "Rotate to unlock"],
-  drawer: ["Grasp handle", "Pull open", "Push closed"],
-  shock_absorber: ["Grasp pin", "Align with hole", "Insert fully"],
+  drawer: ["Grasp drawer", "Align with housing", "Insert fully"],
+  shock_absorber: ["Grasp loose part", "Align its hole with the pin", "Insert part fully onto pin"],
 };
 
 function isComposedTask(info, taskId) {
@@ -337,9 +337,15 @@ function validateIconHtml(state) {
   return '<polyline points="20 6 9 17 4 12"></polyline>';
 }
 
+function hasRevisedStages(taskId) {
+  return taskId === "drawer" || taskId === "shock_absorber";
+}
+
 function stageFieldHtml(info, current, outcome, taskId) {
   const stages = getTaskStages(info, taskId);
   let value = (current !== null && current !== undefined && current !== "") ? String(current) : "";
+  // Saved rows store a number, not the stage definitions used during collection.
+  const review = value !== "" && hasRevisedStages(taskId);
   if (value === "" && outcome === "success" && stages && stages.length) {
     value = String(stages.length);
   }
@@ -351,12 +357,20 @@ function stageFieldHtml(info, current, outcome, taskId) {
   if (stages && stages.length) {
     stages.forEach((name, i) => {
       const v = String(i + 1);
-      options.push(`<option value="${v}" ${value === v ? "selected" : ""}>${i + 1} — ${escapeHtml(name)}</option>`);
+      const label = review ? `Stage ${v}` : `${v} — ${escapeHtml(name)}`;
+      options.push(`<option value="${v}" ${value === v ? "selected" : ""}>${label}</option>`);
     });
   }
   // Only tasks with stages need it: a hidden required field would silently block Save.
   const needed = isComposedTask(info, taskId);
-  return `<select name="stage_reached" ${needed ? "required" : "disabled"}>${options.join("")}</select>`;
+  const select = `<select name="stage_reached" ${needed ? "required" : "disabled"}>${options.join("")}</select>`;
+  if (!review) return select;
+
+  const guide = stages.map((name, i) => `${i + 1}. ${escapeHtml(name)}`).join("<br>");
+  const hint = taskId === "drawer"
+    ? "Check the recording. Identify earlier open-and-close trials in notes and keep their original stage numbers."
+    : "Check the recording and notes to confirm which part moved.";
+  return `${select}<small>${hint}<br><b>Current stages</b><br>${guide}</small>`;
 }
 
 function formatDuration(seconds) {
@@ -1286,7 +1300,7 @@ async function selectEpisode(episodeId) {
       <div class="task-instruction-card" id="taskInstructionCard" style="${taskGoal ? "" : "display:none"}">
         <div class="task-instruction-header">
           <svg class="target-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg>
-          <strong>${otherVariant ? "Nonstandard task goal:" : "Task goal:"}</strong>
+          <strong>${otherVariant ? "Nonstandard task goal:" : "Current task goal"}</strong>
           <span id="taskInstructionText">${escapeHtml(taskGoal)}</span>
         </div>
       </div>
@@ -1529,7 +1543,9 @@ async function selectEpisode(episodeId) {
   });
   form.failure_cause.addEventListener("change", updateFailureCauseDetailVisibility);
 
-  function applyTaskSelection(taskId) {
+  function applyTaskSelection(taskId, copiedRow = null) {
+    // Picking the same task again must not replace an edited stage with the saved one.
+    if (!copiedRow && hasRevisedStages(taskId) && form.attachment_id.value === taskId) return;
     form.attachment_id.value = taskId;
     const a = attachments[taskId];
     const isComposed = !otherVariant && isComposedTask(a, taskId);
@@ -1537,7 +1553,7 @@ async function selectEpisode(episodeId) {
     const stageFieldEl = document.getElementById("stageField");
     if (stageFieldEl) stageFieldEl.style.display = isComposed ? "" : "none";
     const currentOutcome = form.outcome ? form.outcome.value : "";
-    document.getElementById("stageFieldBody").innerHTML = otherVariant ? '<input name="stage_reached" type="hidden" value="">' : stageFieldHtml(a, null, currentOutcome, taskId);
+    document.getElementById("stageFieldBody").innerHTML = otherVariant ? '<input name="stage_reached" type="hidden" value="">' : stageFieldHtml(a, copiedRow?.stage_reached, currentOutcome, taskId);
 
     const taskCard = document.getElementById("taskInstructionCard");
     const taskText = document.getElementById("taskInstructionText");
@@ -1576,7 +1592,7 @@ async function selectEpisode(episodeId) {
   function applyAnnotationRow(row) {
     form.operator_name.value = row.operator_name || "";
     form.annotator_name.value = row.annotator_name || "";
-    if (row.attachment_id) applyTaskSelection(row.attachment_id);
+    if (row.attachment_id) applyTaskSelection(row.attachment_id, row);
 
     // Dispatches "segmentchange", which the outcome listener below already
     // uses to reveal #restFields and show/hide failure cause / severity /

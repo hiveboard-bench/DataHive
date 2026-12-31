@@ -108,9 +108,11 @@ drawer:
   timeout: 120
   composed_assembly: true
   n_stages: 3
-  stages: [Grasp handle, Pull open, Push closed]
-  success: Grasp the handle, pull the drawer open, and push it closed.
-  reset: Return the drawer to the fully closed initial position.
+  stages: [Grasp drawer, Align with housing, Insert fully]
+  success: >-
+    Start with the drawer completely removed from its housing. Grasp the drawer,
+    align it with the fixed housing and insert it fully until seated.
+  reset: Remove the drawer completely from the housing and return it to its documented starting pose.
   image: box_3d.png
 shock_absorber:
   name: Shock absorber
@@ -118,7 +120,11 @@ shock_absorber:
   timeout: 180
   composed_assembly: true
   n_stages: 3
-  stages: [Grasp pin, Align with hole, Insert fully]
-  success: Grasp the pin, align it with the hole, and insert it fully.
-  reset: Remove the pin, restore its starting pose, and check both occupied board cells.
+  stages: [Grasp loose part, Align its hole with the pin, Insert part fully onto pin]
+  success: >-
+    Start with the loose part off the pin. Grasp the loose part, align its hole
+    with the fixed pin and insert the part fully onto the pin.
+  reset: >-
+    Remove the loose part from the pin and return it to its documented starting pose.
+    Leave the pin in place and check that the attachment is seated in both board cells.
   image: spring_3d.png

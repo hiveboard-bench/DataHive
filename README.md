@@ -57,6 +57,21 @@ while True:
 
 Trials are saved as rows of `samples/<session_id>/trials_<session_id>.csv`; all times are stored in UTC.
 
+### Reviewing drawer and shock absorber trials
+
+Follow the [HiveBoard stage guide](https://github.com/hiveboard-bench/HiveBoard/blob/main/Documentation/HOW_TO_FILL_TRIALS.md#quick-reference-for-stage-numbering).
+Start with the drawer completely removed and insert it into the fixed housing. For the shock
+absorber, move the loose part onto the fixed pin. Record the last completed stage, including
+on failures. Use 0 for no grasp, 1 for grasp, 2 for alignment (including partial insertion)
+and 3 for full insertion.
+
+Saved stage numbers alone cannot tell you which sequence a lab used. Check the recording,
+notes and any local `samples/attachments.yaml` overrides. The earlier DataHive drawer guide
+used 1 for grasping the handle, 2 for opening and 3 for closing. Keep the original numbers
+and identify confirmed open-and-close trials in `notes` when reporting results. The earlier
+shock absorber guide treated the pin as the moving part. Verify which part actually moved
+before comparing trials.
+
 ## Annotating many episodes at once
 
 Record a batch first, then annotate it in one step. Episodes that already have an annotation are
